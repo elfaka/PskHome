@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 import random
 from datetime import date, datetime, time, timedelta
@@ -256,6 +257,8 @@ def synthetic(n_days: int = 80, per_day: int = 100, seed: int = 0, *, edge: floa
     rng = np.random.default_rng(seed)
     n = n_days * per_day
     X = rng.normal(size=(n, len(FEATURES))).astype(np.float32)
+    # 조합 0 (손절 1.5 · 목표 3) 의 손절·목표 폭과 맞는 ATR 비율 — 기대 순수익 점수가 쓴다
+    X[:, FEATURES.index("atr_pct")] = X[:, FEATURES.index("atr15_pct")] = edge / 3
     p_take = 1 / (1 + np.exp(-2.5 * X[:, 0]))
     u = rng.random(n)
     good = np.where(u < p_take * 0.8, TAKE, np.where(u < p_take * 0.8 + 0.1, TIMEOUT, STOP))
@@ -285,8 +288,8 @@ def synthetic(n_days: int = 80, per_day: int = 100, seed: int = 0, *, edge: floa
 
 
 def test_grid_picks_a_setting_that_survives_20bp_and_checks_holdout_once(tmp_path: Path) -> None:
-    pytest.importorskip("lightgbm")
-    from trader.ml.train import auc, run_grid, save_model, split_days
+    lgb = pytest.importorskip("lightgbm")
+    from trader.ml.train import ML_POSITIVE, auc, run_grid, save_model, split_days
 
     ds = synthetic()
     s = split_days(ds.day, holdout_frac=0.15, folds=3, wf_frac=0.5)
@@ -295,12 +298,18 @@ def test_grid_picks_a_setting_that_survives_20bp_and_checks_holdout_once(tmp_pat
     assert not np.isin(s.holdout_days, np.concatenate(s.chunks)).any()
 
     g = run_grid(ds, P, slips=(10, 20), folds=3, min_trades=50)
-    assert g.chosen is not None and g.chosen[0] == ds.combos[0] and g.chosen[1].startswith("ML 상위")
+    assert g.chosen is not None and g.chosen[0] == ds.combos[0] and g.chosen[1].startswith("ML ")
     picked = g.combos[0].wf[g.chosen[1]]
     assert picked["20bp"]["avg"] > 0  # type: ignore[operator]
     assert picked["10bp"]["avg"] > picked["20bp"]["avg"]  # type: ignore[operator]
     assert g.combos[0].auc is not None and g.combos[0].auc > 0.7
-    assert set(g.holdout) >= {"전부 (조건 없음)", "이동평균 골든크로스 (지금 주문 전략)", g.chosen[1]}
+    assert set(g.holdout) >= {
+        "전부 (조건 없음)",
+        "이동평균 골든크로스 (지금 주문 전략)",
+        ML_POSITIVE,
+        g.chosen[1],
+    }
+    assert g.holdout["전부 (조건 없음)"]["비용 전"]["avg"] > g.holdout["전부 (조건 없음)"]["10bp"]["avg"]  # type: ignore[operator]
     shares = g.combos[0].label_share
     assert pytest.approx(sum(shares.values())) == 1.0
 
@@ -311,6 +320,16 @@ def test_grid_picks_a_setting_that_survives_20bp_and_checks_holdout_once(tmp_pat
         "atr_stop_mult": "1.5",
         "atr_take_mult": "3",
     }
+    assert meta["score"] == "expected_net_return" and meta["score_rule"]["take_mult"] == 3.0
+    # 저장한 파일은 LF 바이트 그대로 — sha256 이 파일과 같고, LightGBM 이 다시 읽어 같은 예측을 낸다
+    raw = (d / "model.txt").read_bytes()
+    assert b"\r" not in raw and hashlib.sha256(raw).hexdigest() == meta["sha256"]
+    loaded = lgb.Booster(model_file=str(d / "model.txt"))
+    np.testing.assert_allclose(
+        loaded.predict(ds.X[:50]),
+        g.booster.predict(ds.X[:50], num_iteration=g.booster.best_iteration),
+        rtol=1e-6,
+    )
     report = (d / "report.md").read_text(encoding="utf-8")
     assert "최종 확인 구간" in report and "고른 설정" in report and "20bp" in report
     assert auc(np.array([0, 0, 1, 1]), np.array([0.1, 0.2, 0.3, 0.4])) == 1.0
@@ -332,3 +351,23 @@ def test_too_little_data_is_refused() -> None:
 
     with pytest.raises(ValueError, match="너무 적다"):
         run_grid(synthetic(n_days=10, per_day=10), P)
+
+
+def test_expected_return_score_does_not_favor_doing_nothing() -> None:
+    """장 막판처럼 아무 일도 안 일어날 매수(만료 확률 1)는 비용만큼 손해 — 목표 가능성이 큰 매수보다 낮아야 한다.
+
+    예전 점수 P(목표) − P(손절) 은 앞의 것을 0, 뒤의 것을 −0.1 로 쳐서 장 막판 매수만 골랐다 (2026-11-30 첫 학습).
+    """
+    from trader.ml.train import ScoreRule, expected_return, net_of_costs
+
+    rule = ScoreRule(stop_mult=2.0, take_mult=4.0, atr_feature="atr15_pct", timeout_gross=0.0)
+    X = np.zeros((2, len(FEATURES)), dtype=np.float32)
+    X[:, FEATURES.index("atr15_pct")] = 0.01
+    prob = np.array([[0.0, 0.0, 1.0], [0.3, 0.2, 0.5]])  # 손절·목표·만료
+    s = expected_return(prob, X, rule, P)
+    assert s[0] == pytest.approx(net_of_costs(np.array([0.0]), P, float(P.slippage_bps))[0]) and s[0] < 0
+    # 0.2×4% − 0.3×2% = +0.2% (비용 전)
+    assert s[1] == pytest.approx(net_of_costs(np.array([0.002]), P, float(P.slippage_bps))[0], rel=1e-5)
+    assert s[1] > s[0]
+    X[0, FEATURES.index("atr15_pct")] = np.nan
+    assert expected_return(prob, X, rule, P)[0] == -1.0  # ATR 이 없으면 사지 않는다

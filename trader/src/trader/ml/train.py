@@ -9,7 +9,9 @@
 - 고르는 기준: 거래가 충분하고(`min_trades`), **슬리피지를 `stress_bps`(20bp)로 올려도 평균 순수익이 0보다 큰** 것 중
   기본 슬리피지에서 거래당 평균 순수익이 가장 높은 것. 없으면 "실전 후보 없음"
 
-모델: LightGBM 다중 분류 (손절 도달 / 목표 도달 / 시간 만료). 점수 = P(목표) − P(손절).
+모델: LightGBM 다중 분류 (손절 도달 / 목표 도달 / 시간 만료). 점수 = 기대 순수익 (`ScoreRule`):
+    Σ P(결과) × 그 결과의 수익 — 목표 +목표 배수×ATR, 손절 −손절 배수×ATR, 시간 만료는 학습 행의 평균 — 에서 비용을 뺀 값.
+    (예전 점수 P(목표) − P(손절) 은 둘 다 0 에 가까운 장 막판 매수를 가장 높게 쳐서 버렸다. 2026-11-30 첫 학습)
 평가: 거래 수·목표/손절/만료 비율·순수익 > 0 비율·거래당 평균 순수익·손익비(PF)·누적·최대 낙폭 — 슬리피지 두 가지로.
 거래가 겹치는 것은 따지지 않은 근사다 (같은 종목에 이미 보유 중이면 엔진은 더 사지 않는다).
 """
@@ -52,6 +54,8 @@ EARLY_STOP = 50
 TOP_SHARES = (0.20, 0.10, 0.05)
 RULE_THRESHOLD = 24  # 규칙 가격 점수 (30점 만점) 기준선
 MIN_ROWS = 2000
+ML_POSITIVE = "ML 기대 순수익 > 0"
+GROSS = "비용 전"
 
 Idx = npt.NDArray[np.intp]
 Mask = npt.NDArray[np.bool_]
@@ -152,12 +156,81 @@ def _fit(ds: Dataset, k: int, fit: Idx, valid: Idx) -> Any:
     )
 
 
-def model_score(booster: Any, X: npt.NDArray[Any], iteration: int | None = None) -> npt.NDArray[np.float64]:
-    """P(목표 도달) − P(손절 도달). −1 ~ 1."""
+@dataclass(frozen=True)
+class ScoreRule:
+    """기대 순수익 점수의 재료. 운영(ML-3)도 meta.json 의 이 값으로 같은 점수를 낸다."""
+
+    stop_mult: float
+    take_mult: float
+    atr_feature: str  # 손절·목표 폭을 정한 ATR 의 특징 이름 (종가 대비 비율)
+    timeout_gross: float  # 시간 만료로 끝난 학습 행의 비용 전 평균 수익률
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "formula": "net(P_take*take_mult*atr - P_stop*stop_mult*atr + P_timeout*timeout_gross)",
+            "stop_mult": self.stop_mult,
+            "take_mult": self.take_mult,
+            "atr_feature": self.atr_feature,
+            "timeout_gross": self.timeout_gross,
+        }
+
+
+def atr_feature(p: LabelParams) -> str:
+    return "atr_pct" if p.atr_minutes == 1 else "atr15_pct"
+
+
+def score_rule(ds: Dataset, k: int, rows: Idx, p: LabelParams) -> ScoreRule:
+    """학습 행에서 시간 만료 평균 수익을 잰다 (시험 행은 보지 않는다)."""
+    to = rows[ds.cls[rows, k] == TIMEOUT]
+    gross = float((ds.exit[to, k] / ds.ref[to] - 1).mean()) if len(to) else 0.0
+    sm, tm = ds.combos[k]
+    return ScoreRule(float(sm), float(tm), atr_feature(p), gross)
+
+
+def net_of_costs(
+    gross: npt.NDArray[np.float64], p: LabelParams, slippage_bps: float
+) -> npt.NDArray[np.float64]:
+    """비용 전 수익률 → 비용 차감 수익률 (`net_return_array` 와 같은 식)."""
+    slip = slippage_bps / 10000
+    keep = (
+        (1 - slip)
+        * (1 - float(p.commission_sell) - float(p.sell_tax))
+        / ((1 + slip) * (1 + float(p.commission_buy)))
+    )
+    return (1 + gross) * keep - 1
+
+
+def predict(booster: Any, X: npt.NDArray[Any], iteration: int | None = None) -> npt.NDArray[np.float64]:
+    """[n, 3] 확률 (손절·목표·만료 순)."""
+    if len(X) == 0:
+        return np.zeros((0, 3))
+    return booster.predict(X, num_iteration=iteration)  # type: ignore[no-any-return]
+
+
+def expected_return(
+    prob: npt.NDArray[np.float64], X: npt.NDArray[Any], rule: ScoreRule, p: LabelParams
+) -> npt.NDArray[np.float64]:
+    """거래당 기대 순수익 (기본 슬리피지). ATR 이 없으면 −1 (사지 않음).
+
+    손절은 갭으로 더 밀릴 수 있고 목표는 호가 단위로 내린다 — 실제보다 조금 낙관적인 근사다. 순위를 매기는 데 쓴다.
+    """
     if len(X) == 0:
         return np.zeros(0)
-    prob = booster.predict(X, num_iteration=iteration)
-    return prob[:, TAKE] - prob[:, STOP]  # type: ignore[no-any-return]
+    atr = X[:, FEATURES.index(rule.atr_feature)].astype(np.float64)
+    gross = (
+        prob[:, TAKE] * rule.take_mult * atr
+        - prob[:, STOP] * rule.stop_mult * atr
+        + prob[:, TIMEOUT] * rule.timeout_gross
+    )
+    out = net_of_costs(gross, p, float(p.slippage_bps))
+    return np.where(np.isfinite(out), out, -1.0)
+
+
+def model_score(
+    booster: Any, X: npt.NDArray[Any], rule: ScoreRule, p: LabelParams, iteration: int | None = None
+) -> npt.NDArray[np.float64]:
+    """기대 순수익 점수."""
+    return expected_return(predict(booster, X, iteration), X, rule, p)
 
 
 def _rows(ds: Dataset, k: int, days: npt.NDArray[np.int32], *, sampled_only: bool) -> Idx:
@@ -172,14 +245,20 @@ class Window:
     """한 번의 학습·시험: 시험 행, 점수, 기준 점수."""
 
     test: Idx
-    score: npt.NDArray[np.float64]
+    score: npt.NDArray[np.float64]  # 기대 순수익
+    p_take: npt.NDArray[np.float64]
     thresholds: dict[str, float]
     best_iter: int
-    auc: float | None
+    auc: float | None  # P(목표) 로 목표 도달을 맞히는 AUC
+    rule: ScoreRule
 
 
 def _window(
-    ds: Dataset, k: int, before: npt.NDArray[np.int32], test_days: npt.NDArray[np.int32]
+    ds: Dataset,
+    k: int,
+    before: npt.NDArray[np.int32],
+    test_days: npt.NDArray[np.int32],
+    p: LabelParams,
 ) -> tuple[Window, Any]:
     fit_days, valid_days = _train_valid_days(before)
     fit, valid = _rows(ds, k, fit_days, sampled_only=True), _rows(ds, k, valid_days, sampled_only=True)
@@ -187,13 +266,15 @@ def _window(
         raise ValueError("학습·검증할 표본이 없다")
     booster = _fit(ds, k, fit, valid)
     it = int(booster.best_iteration) or None
-    sv = model_score(booster, ds.X[valid], it)
+    rule = score_rule(ds, k, fit, p)
+    sv = model_score(booster, ds.X[valid], rule, p, it)
     thresholds = {f"상위 {int(s * 100)}%": float(np.quantile(sv, 1 - s)) for s in TOP_SHARES}
     test = _rows(ds, k, test_days, sampled_only=False)
-    score = model_score(booster, ds.X[test], it)
+    prob = predict(booster, ds.X[test], it)
+    score = expected_return(prob, ds.X[test], rule, p)
     ts_sampled = ds.sampled[test] == 1
-    a = auc((ds.cls[test, k][ts_sampled] == TAKE).astype(np.int8), score[ts_sampled])
-    return Window(test, score, thresholds, int(booster.best_iteration), a), booster
+    a = auc((ds.cls[test, k][ts_sampled] == TAKE).astype(np.int8), prob[ts_sampled, TAKE])
+    return Window(test, score, prob[:, TAKE], thresholds, int(booster.best_iteration), a, rule), booster
 
 
 def _conditions(ds: Dataset, w: Window) -> dict[str, Mask]:
@@ -207,6 +288,7 @@ def _conditions(ds: Dataset, w: Window) -> dict[str, Mask]:
     }
     for name, th in w.thresholds.items():
         out[f"ML {name}"] = sampled & (w.score >= th)
+    out[ML_POSITIVE] = sampled & (w.score > 0)
     th20 = w.thresholds.get("상위 20%")
     if th20 is not None:
         out["골든크로스 + ML 상위 20%"] = ma & (w.score >= th20)
@@ -216,12 +298,13 @@ def _conditions(ds: Dataset, w: Window) -> dict[str, Mask]:
 def evaluate(
     ds: Dataset, k: int, windows: list[Window], p: LabelParams, slips: tuple[float, ...]
 ) -> dict[str, dict[str, Stats]]:
-    """창들을 이어 붙인 조건별 성과 — {조건: {"10bp": stats, "20bp": stats}}."""
+    """창들을 이어 붙인 조건별 성과 — {조건: {"10bp": stats, "20bp": stats, "비용 전": stats}}."""
     masks: dict[str, list[Mask]] = {}
     for w in windows:
         for name, m in _conditions(ds, w).items():
             masks.setdefault(name, []).append(m)
     rows = np.concatenate([w.test for w in windows]) if windows else np.zeros(0, dtype=np.intp)
+    gross = ds.exit[:, k] / ds.ref - 1
     out: dict[str, dict[str, Stats]] = {}
     for name, ms in masks.items():
         m = np.concatenate(ms)
@@ -229,6 +312,7 @@ def evaluate(
         out[name] = {
             f"{s:g}bp": trade_stats(ds.returns(k, p, s)[sel], ds.ts[sel], ds.cls[sel, k]) for s in slips
         }
+        out[name][GROSS] = trade_stats(gross[sel], ds.ts[sel], ds.cls[sel, k])
     return out
 
 
@@ -259,6 +343,7 @@ class GridResult:
     importance: list[tuple[str, float]] = field(default_factory=list)
     booster: Any = None
     rounds: int = 0
+    score_rule: ScoreRule | None = None
 
 
 def _pick(
@@ -319,21 +404,21 @@ def run_grid(
         windows: list[Window] = []
         fold_info: list[dict[str, Any]] = []
         for chunk in split.chunks:
-            w, _ = _window(ds, k, split.dev_days[split.dev_days < chunk[0]], chunk)
+            w, _ = _window(ds, k, split.dev_days[split.dev_days < chunk[0]], chunk, p)
             windows.append(w)
             fold_info.append(
                 {"from": int(chunk[0]), "to": int(chunk[-1]), "best_iter": w.best_iter, "auc": w.auc}
             )
         wf = evaluate(ds, k, windows, p, slips)
         sampled = np.concatenate([w.test[ds.sampled[w.test] == 1] for w in windows])
-        scores = np.concatenate([w.score[ds.sampled[w.test] == 1] for w in windows])
-        a = auc((ds.cls[sampled, k] == TAKE).astype(np.int8), scores)
+        p_take = np.concatenate([w.p_take[ds.sampled[w.test] == 1] for w in windows])
+        a = auc((ds.cls[sampled, k] == TAKE).astype(np.int8), p_take)
         results.append(ComboResult(combo, share, fold_info, wf, a))
         progress(f"손절 {combo[0]} · 목표 {combo[1]} ATR: walk-forward AUC {a if a is None else round(a, 3)}")
 
     chosen, reason, show = _pick(results, slips, min_trades)
     k = ds.combo_index(show[0])
-    w, booster = _window(ds, k, split.dev_days, split.holdout_days)
+    w, booster = _window(ds, k, split.dev_days, split.holdout_days, p)
     holdout = evaluate(ds, k, [w], p, slips)
     gains = np.array(
         booster.feature_importance(importance_type="gain", iteration=booster.best_iteration), dtype=np.float64
@@ -353,6 +438,7 @@ def run_grid(
         importance=imp,
         booster=booster,
         rounds=int(booster.best_iteration),
+        score_rule=w.rule,
     )
 
 
@@ -388,6 +474,8 @@ def report_markdown(version: str, ds: Dataset, g: GridResult, meta: dict[str, An
         f"- 매수 시간: {p.entry_start:%H:%M} ~ {p.entry_cutoff:%H:%M} (장 초반 제외)",
         f"- 비용: 매수 수수료 {p.commission_buy} · 매도 수수료 {p.commission_sell} · 거래세 {p.sell_tax} · "
         f"슬리피지 {base} (민감도 {stress})",
+        "- 점수: 기대 순수익 = P(목표)×목표 폭 − P(손절)×손절 폭 + P(만료)×만료 평균, 비용 차감 (ATR 비율로 폭을 잡는 근사). "
+        f"'ML 상위 N%' 는 학습 끝부분 점수 기준, '{ML_POSITIVE}' 는 절대 기준",
         f"- 기간: 개발 {sp.dev_days[0]}~{sp.dev_days[-1]} ({len(sp.dev_days)}일) · walk-forward {len(sp.chunks)}구간 "
         f"{sp.chunks[0][0]}~{sp.chunks[-1][-1]} · **최종 확인 {sp.holdout_days[0]}~{sp.holdout_days[-1]} ({len(sp.holdout_days)}일, 마지막에 한 번만)**",
         "",
@@ -404,20 +492,24 @@ def report_markdown(version: str, ds: Dataset, g: GridResult, meta: dict[str, An
         "",
         "## 배수 조합 비교 (walk-forward 시험 구간, 거래당 평균 순수익)",
         "",
-        f"| 손절·목표 ATR | 목표/손절/만료 | AUC | 전부 {base} | 규칙 ≥ {RULE_THRESHOLD} {base} | 골든크로스 {base} | "
-        f"ML 상위 10% 거래 수 | ML 상위 10% {base} | ML 상위 10% {stress} | ML 상위 5% {base} | ML 상위 5% {stress} |",
-        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+        f"| 손절·목표 ATR | 목표/손절/만료 | AUC | 전부 {GROSS} | 전부 {base} | 규칙 ≥ {RULE_THRESHOLD} {base} | 골든크로스 {base} | "
+        f"ML 상위 10% 거래 수 | ML 상위 10% {base} | ML 상위 10% {stress} | ML 상위 5% {base} | ML 상위 5% {stress} | "
+        f"ML > 0 거래 수 | ML > 0 {base} | ML > 0 {stress} |",
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for c in g.combos:
         w = c.wf
         sh = c.label_share
         lines.append(
             f"| {_combo(c.combo)} | {_share(sh['목표 도달'])}/{_share(sh['손절 도달'])}/{_share(sh['시간 만료'])} | {_num(c.auc, 3)} | "
+            f"{_pct(w['전부 (조건 없음)'][GROSS]['avg'], 3)} | "
             f"{_pct(w['전부 (조건 없음)'][base]['avg'], 3)} | {_pct(w[f'규칙 가격 점수 ≥ {RULE_THRESHOLD}'][base]['avg'], 3)} | "
             f"{_pct(w['이동평균 골든크로스 (지금 주문 전략)'][base]['avg'], 3)} | {w['ML 상위 10%'][base]['n']} | "
             f"{_pct(w['ML 상위 10%'][base]['avg'], 3)} | {_pct(w['ML 상위 10%'][stress]['avg'], 3)} | "
-            f"{_pct(w['ML 상위 5%'][base]['avg'], 3)} | {_pct(w['ML 상위 5%'][stress]['avg'], 3)} |"
+            f"{_pct(w['ML 상위 5%'][base]['avg'], 3)} | {_pct(w['ML 상위 5%'][stress]['avg'], 3)} | "
+            f"{w[ML_POSITIVE][base]['n']} | {_pct(w[ML_POSITIVE][base]['avg'], 3)} | {_pct(w[ML_POSITIVE][stress]['avg'], 3)} |"
         )
+    lines += ["", "AUC 는 P(목표) 로 목표 도달을 맞히는 정도다 (0.5 = 못 맞힘)."]
     hc = g.holdout_combo
     lines += [
         "",
@@ -425,15 +517,17 @@ def report_markdown(version: str, ds: Dataset, g: GridResult, meta: dict[str, An
         "",
         f"AUC (목표 도달 맞히기) {_num(g.holdout_auc, 3)}",
         "",
-        f"| 조건 | 거래 수 | 목표/손절/만료 | 순수익 > 0 | 평균 {base} | 평균 {stress} | 손익비 {base} | 누적 {base} | 최대 낙폭 {base} |",
-        "|---|---:|---|---:|---:|---:|---:|---:|---:|",
+        f"| 조건 | 거래 수 | 목표/손절/만료 | 순수익 > 0 | 평균 {GROSS} | 평균 {base} | 평균 {stress} | 손익비 {base} | 누적 {base} | 최대 낙폭 {base} |",
+        "|---|---:|---|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for name, s in g.holdout.items():
-        b, st = s[base], s[stress]
+        b, st, gr = s[base], s[stress], s[GROSS]
         mark = " ← 고른 조건" if name == g.holdout_pick else ""
+        mdd = b["mdd"]
         lines.append(
             f"| {name}{mark} | {b['n']} | {_share(b['take'])}/{_share(b['stop'])}/{_share(b['timeout'])} | {_share(b['win'])} | "
-            f"{_pct(b['avg'], 3)} | {_pct(st['avg'], 3)} | {_num(b['pf'])} | {_pct(b['total'], 1)} | {_pct(b['mdd'], 1)} |"
+            f"{_pct(gr['avg'], 3)} | {_pct(b['avg'], 3)} | {_pct(st['avg'], 3)} | {_num(b['pf'])} | {_pct(b['total'], 1)} | "
+            f"{_pct(None if mdd is None else -mdd, 1)} |"
         )
     lines += [
         "",
@@ -452,19 +546,22 @@ def report_markdown(version: str, ds: Dataset, g: GridResult, meta: dict[str, An
 def save_model(out_dir: Path, ds: Dataset, g: GridResult, *, extra: dict[str, Any]) -> Path:
     """최종 확인에 쓴 모델(개발 구간으로 학습) 그대로 저장한다 — 확인한 것과 저장한 것이 같다."""
     text: str = g.booster.model_to_string(num_iteration=g.booster.best_iteration)
-    digest = hashlib.sha256(text.encode()).hexdigest()
+    data = text.replace("\r\n", "\n").encode("utf-8")
+    digest = hashlib.sha256(data).hexdigest()
     now = datetime.now(UTC)
     version = f"lgbm-{now:%Y%m%d}-{digest[:8]}"
     d = out_dir / version
     d.mkdir(parents=True, exist_ok=True)
-    (d / "model.txt").write_text(text, encoding="utf-8")
+    # 바이트로 쓴다 — write_text 는 Windows 에서 CRLF 로 바꿔 LightGBM 이 다시 읽지 못했다 (2026-11-30)
+    (d / "model.txt").write_bytes(data)
     days = np.unique(ds.day)
-    assert g.holdout_combo is not None
+    assert g.holdout_combo is not None and g.score_rule is not None
     meta: dict[str, Any] = {
         "version": version,
         "created_at": now.isoformat(),
         "target": "take_stop_timeout",
-        "score": "P(take) - P(stop)",
+        "score": "expected_net_return",
+        "score_rule": g.score_rule.as_dict(),
         "classes": list(CLASS_NAMES),
         "features": list(FEATURES),
         "label": g.p.as_dict(),
