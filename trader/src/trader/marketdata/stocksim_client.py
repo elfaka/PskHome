@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping
 from datetime import datetime
 from decimal import Decimal
@@ -28,7 +29,11 @@ ALLOWED_PATHS = (
     "/market",
     "/rankings/investors",  # 종목 자동 선정 (외국인·기관 순매수 상위)
     "/chart/{symbol}",  # 새로 들어온 종목의 지표 미리 채우기 (1분봉)
+    "/history/{symbol}",  # 머신러닝 학습용 1분봉 과거 기록 (trader ml collect)
+    "/market/{symbol}/history",  # 같은 용도의 지수(코스피·코스닥) 1분봉
 )
+
+_SYMBOL = re.compile(r"^[A-Za-z0-9]{1,12}$")
 
 
 class StockSimError(Exception):
@@ -134,3 +139,21 @@ class StockSimClient:
         if not isinstance(candles, list):
             raise StockSimError("chart 응답 형식 오류")
         return candles
+
+    async def history_1m(
+        self, symbol: str, before: str | None = None, *, index: bool = False
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        """1분봉 과거 기록 한 페이지 (최대 200개, 오래된 것부터)와 더 과거 페이지의 before.
+
+        값은 문자열 그대로 둔다 (지수는 소수점이 있다 — Decimal 로 바꾸는 것은 받는 쪽이 한다).
+        index=True 면 코스피·코스닥 지수.
+        """
+        if not _SYMBOL.match(symbol):
+            raise StockSimError(f"종목 코드 형식 오류: {symbol!r}")
+        path = f"/market/{symbol}/history" if index else f"/history/{symbol}"
+        data = await self._get(path, {"before": before} if before else None)
+        candles = data.get("candles") if isinstance(data, dict) else None
+        nxt = data.get("nextBefore") if isinstance(data, dict) else None
+        if not isinstance(candles, list) or not (nxt is None or isinstance(nxt, str)):
+            raise StockSimError("history 응답 형식 오류")
+        return candles, nxt

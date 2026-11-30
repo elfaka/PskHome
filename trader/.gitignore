@@ -8,3 +8,6 @@ __pycache__/
 .mypy_cache/
 .ruff_cache/
 dist/
+
+# 머신러닝 학습 데이터·결과 (trader ml collect)
+data/
