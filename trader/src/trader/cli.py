@@ -144,7 +144,10 @@ def cmd_ml_train(args: argparse.Namespace) -> int:
     from trader.ml.collect import file_for
     from trader.ml.dataset import Dataset, build_dataset
     from trader.ml.labels import LabelParams
-    from trader.ml.train import save_model, train_final, walk_forward
+    from trader.ml.train import run_grid, save_model
+
+    def hm(v: str) -> Any:
+        return datetime.strptime(v, "%H:%M").time()  # noqa: DTZ007 — 시각만 쓴다
 
     data = Path(args.data)
     symbols = [s.strip() for s in args.symbols.split(",") if s.strip()] or sorted(
@@ -155,18 +158,22 @@ def cmd_ml_train(args: argparse.Namespace) -> int:
         commission_sell=Decimal(args.commission_sell),
         sell_tax=Decimal(args.sell_tax),
         slippage_bps=Decimal(args.slippage_bps),
-        atr_stop_mult=Decimal(args.atr_stop),
-        atr_take_mult=Decimal(args.atr_take),
-        entry_cutoff=datetime.strptime(args.entry_cutoff, "%H:%M").time(),  # noqa: DTZ007 — 시각만 쓴다
-        eod_exit=datetime.strptime(args.eod_exit, "%H:%M").time(),  # noqa: DTZ007
+        entry_start=hm(args.entry_start),
+        entry_cutoff=hm(args.entry_cutoff),
+        eod_exit=hm(args.eod_exit),
+        atr_minutes=args.atr_minutes,
     )
+    combos = [(Decimal(s), Decimal(t)) for s in args.atr_stops.split(",") for t in args.atr_takes.split(",")]
     since = date.fromisoformat(args.since) if args.since else None
     until = date.fromisoformat(args.until) if args.until else None
     missing = [s for s in symbols if not file_for(data, s, index=False).exists()]
     if missing:
         print(f"파일 없는 종목: {', '.join(missing)} (건너뜀)")
     cache = Path(args.out) / "dataset.npz"
-    key = json.dumps([symbols, p.as_dict(), args.stride, args.since, args.until], sort_keys=True)
+    key = json.dumps(
+        [symbols, p.as_dict(), [[str(a), str(b)] for a, b in combos], args.stride, args.since, args.until],
+        sort_keys=True,
+    )
     key_file = cache.with_suffix(".key")
     if (
         cache.exists()
@@ -177,20 +184,29 @@ def cmd_ml_train(args: argparse.Namespace) -> int:
         ds = Dataset.load(cache)
         print(f"저장해 둔 학습 데이터 사용: {cache} ({len(ds)}행)")
     else:
-        ds = build_dataset(data, symbols, p, stride=args.stride, since=since, until=until, progress=print)
+        ds = build_dataset(
+            data, symbols, p, combos=combos, stride=args.stride, since=since, until=until, progress=print
+        )
         ds.save(cache)
         key_file.write_text(key, encoding="utf-8")
     print(
-        f"표본 {int((ds.sampled == 1).sum())}개 · 목표가 먼저 비율 {float(ds.y[ds.sampled == 1].mean()):.3f}"
+        f"표본 {int((ds.sampled == 1).sum())}개 · 골든크로스 {int(ds.ma.sum())}개 · 배수 조합 {len(combos)}개"
     )
     try:
-        result = walk_forward(ds, folds=args.folds, test_frac=args.test_frac, progress=print)
+        g = run_grid(
+            ds,
+            p,
+            slips=(float(args.slippage_bps), float(args.stress_slippage_bps)),
+            holdout_frac=args.holdout_frac,
+            folds=args.folds,
+            wf_frac=args.wf_frac,
+            min_trades=args.min_trades,
+            progress=print,
+        )
     except ValueError as e:
         print(f"학습하지 않음: {e}")
         return 1
-    rounds = int(sorted(result.best_iters)[len(result.best_iters) // 2])
-    booster = train_final(ds, rounds)
-    d = save_model(Path(args.out), ds, p, result, booster, extra={"stride": args.stride})
+    d = save_model(Path(args.out), ds, g, extra={"stride": args.stride})
     print(f"모델·보고서: {d}")
     print((d / "report.md").read_text(encoding="utf-8"))
     return 0
@@ -225,16 +241,36 @@ def main(argv: list[str] | None = None) -> int:
     t.add_argument("--commission-buy", required=True, help="매수 수수료율 (예: 0.00015)")
     t.add_argument("--commission-sell", required=True, help="매도 수수료율")
     t.add_argument("--sell-tax", required=True, help="매도 거래세율")
-    t.add_argument("--slippage-bps", required=True, help="슬리피지 (bp)")
-    t.add_argument("--atr-stop", default="1.5", help="손절 ATR 배수 (위험 관리 설정과 같게)")
-    t.add_argument("--atr-take", default="3", help="목표 ATR 배수")
+    t.add_argument("--slippage-bps", required=True, help="슬리피지 (편도 bp)")
+    t.add_argument(
+        "--stress-slippage-bps", default="20", help="민감도 확인용 슬리피지 — 여기서도 남아야 실전 후보"
+    )
+    t.add_argument("--atr-stops", default="1.0,1.5,2.0", help="비교할 손절 ATR 배수")
+    t.add_argument("--atr-takes", default="2,3,4", help="비교할 목표 ATR 배수")
+    t.add_argument(
+        "--atr-minutes",
+        type=int,
+        choices=(1, 15),
+        default=15,
+        help="손절·목표 ATR 봉 주기 (엔진은 지금 1분봉)",
+    )
+    t.add_argument("--entry-start", default="09:10", help="이 시각 전에는 사지 않는다 (장 초반 제외)")
     t.add_argument("--entry-cutoff", default="15:00")
     t.add_argument("--eod-exit", default="15:15")
     t.add_argument("--since", default="")
     t.add_argument("--until", default="")
     t.add_argument("--stride", type=int, default=5, help="몇 봉마다 표본 하나")
-    t.add_argument("--folds", type=int, default=4)
-    t.add_argument("--test-frac", type=float, default=0.4, help="뒤쪽 몇 할을 시험 구간으로")
+    t.add_argument("--holdout-frac", type=float, default=0.15, help="마지막 몇 할을 최종 확인용으로 남길지")
+    t.add_argument("--folds", type=int, default=4, help="walk-forward 구간 수")
+    t.add_argument(
+        "--wf-frac", type=float, default=0.5, help="개발 구간 뒤쪽 몇 할을 walk-forward 시험에 쓸지"
+    )
+    t.add_argument(
+        "--min-trades",
+        type=int,
+        default=200,
+        help="실전 후보가 되려면 walk-forward 거래 수가 이만큼은 있어야",
+    )
     t.add_argument("--out", default="data/ml")
     t.add_argument("--rebuild", action="store_true", help="저장해 둔 학습 데이터를 쓰지 않고 다시 만든다")
     args = p.parse_args(argv)

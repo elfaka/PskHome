@@ -9,5 +9,7 @@ __pycache__/
 .ruff_cache/
 dist/
 
-# 머신러닝 학습 데이터·결과 (trader ml collect)
-data/
+# 머신러닝 학습 데이터·결과 (trader ml collect / train). data/sample_ticks.csv 는 테스트용이라 저장소에 둔다
+data/minutes/
+data/ml/
+data/*.log

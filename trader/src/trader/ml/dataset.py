@@ -1,8 +1,10 @@
 """학습 데이터 — 모은 1분봉 CSV 를 엔진과 같은 지표·특징 코드로 돌려 (특징, 라벨) 표를 만든다.
 
 - 정규장 봉(09:00 ≤ 시작 < 15:20 KST)만. 종목마다 IndicatorBook 을 날짜를 넘어 이어 쓴다 (엔진과 같다)
-- 표본: 매수할 수 있는 봉 중 `stride` 봉마다 하나 (이웃한 봉은 결과가 거의 같아 다 넣을 필요가 없다)
+- 표본: 매수할 수 있는 봉(장 초반 제외 ~ 신규 매수 마감 전, ATR 있음) 중 `stride` 봉마다 하나
   + 이동평균 교차(골든크로스) 봉은 기준선 비교를 위해 늘 넣는다 (`sampled` 로 구분)
+- 라벨은 손절·목표 배수 조합마다 한 번에 계산한다 (`combos`). 조합마다 라벨 번호와 청산 기준가를 남기고,
+  수익률은 평가할 때 슬리피지를 바꿔 다시 계산한다 (`net_return_array`)
 - 기준선 값도 함께 남긴다: 규칙 가격 점수(30점 만점), 골든크로스 여부
 """
 
@@ -11,7 +13,7 @@ from __future__ import annotations
 import csv
 import itertools
 from collections import deque
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import date, time, timedelta
 from decimal import Decimal
@@ -26,11 +28,13 @@ from trader.indicators import IndicatorBook
 from trader.marketdata.stocksim_client import parse_ts
 from trader.ml.collect import file_for
 from trader.ml.features import FEATURES, INDEXES, FeatureBuilder, IndexTrack
-from trader.ml.labels import LabelParams, can_enter, label
+from trader.ml.labels import DayArrays, LabelParams, can_enter, label, levels, net_return_array, scan
 from trader.scoring.price import RulePriceScorer
 
 SESSION_OPEN = time(9, 0)
 SESSION_CLOSE = time(15, 20)
+
+Combo = tuple[Decimal, Decimal]  # (손절 배수, 목표 배수)
 
 
 def read_bars(path: Path, symbol: str, *, since: date | None = None, until: date | None = None) -> list[Bar]:
@@ -59,8 +63,9 @@ def by_day(bars: Iterable[Bar]) -> list[list[Bar]]:
 @dataclass
 class Dataset:
     X: npt.NDArray[np.float32]  # [n, len(FEATURES)]
-    y: npt.NDArray[np.int8]  # 목표가 먼저 = 1
-    ret: npt.NDArray[np.float32]  # 비용 차감 수익률
+    cls: npt.NDArray[np.int8]  # [n, K] 0 손절 · 1 목표 · 2 시간 만료 · -1 살 수 없음
+    ref: npt.NDArray[np.float64]  # [n] 매수 기준가 (다음 봉 시가)
+    exit: npt.NDArray[np.float64]  # [n, K] 청산 기준가 (슬리피지 전)
     ts: npt.NDArray[np.int64]  # 판단 시각 (봉 끝, epoch 초)
     day: npt.NDArray[np.int32]  # KST 날짜 yyyymmdd
     sym: npt.NDArray[np.int16]  # symbols 의 위치
@@ -68,17 +73,25 @@ class Dataset:
     ma: npt.NDArray[np.int8]  # 이동평균 골든크로스 봉 = 1
     sampled: npt.NDArray[np.int8]  # stride 표본 = 1 (학습·평가), 0 = 골든크로스라 기준선용으로만 넣은 봉
     symbols: list[str]
+    combos: list[Combo]
 
     def __len__(self) -> int:
-        return len(self.y)
+        return len(self.ts)
+
+    def combo_index(self, combo: Combo) -> int:
+        return self.combos.index(combo)
+
+    def returns(self, k: int, p: LabelParams, slippage_bps: float) -> npt.NDArray[np.float64]:
+        return net_return_array(self.ref, self.exit[:, k], p, slippage_bps)
 
     def save(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         np.savez_compressed(
             path,
             X=self.X,
-            y=self.y,
-            ret=self.ret,
+            cls=self.cls,
+            ref=self.ref,
+            exit=self.exit,
             ts=self.ts,
             day=self.day,
             sym=self.sym,
@@ -86,6 +99,7 @@ class Dataset:
             ma=self.ma,
             sampled=self.sampled,
             symbols=np.array(self.symbols),
+            combos=np.array([[str(a), str(b)] for a, b in self.combos]),
             features=np.array(FEATURES),
         )
 
@@ -95,8 +109,9 @@ class Dataset:
         if tuple(z["features"].tolist()) != FEATURES:
             raise ValueError(f"{path}: 특징 목록이 지금 코드와 다르다 — 다시 만든다")
         return cls(
-            z["X"], z["y"], z["ret"], z["ts"], z["day"], z["sym"], z["rule"], z["ma"], z["sampled"],
+            z["X"], z["cls"], z["ref"], z["exit"], z["ts"], z["day"], z["sym"], z["rule"], z["ma"], z["sampled"],
             [str(s) for s in z["symbols"]],
+            [(Decimal(a), Decimal(b)) for a, b in z["combos"].tolist()],
         )  # fmt: skip
 
 
@@ -113,11 +128,52 @@ def load_indexes(data_dir: Path, *, since: date | None, until: date | None) -> d
     return out
 
 
+def _outcomes(
+    day: Sequence[Bar],
+    arrays: DayArrays | None,
+    start: int,
+    atr: Decimal,
+    p: LabelParams,
+    combos: Sequence[Combo],
+) -> tuple[list[int], list[float]] | None:
+    """조합마다 (라벨 번호, 청산 기준가). 그날 살 수 없으면 None."""
+    end = arrays.end if arrays is not None else None
+    if start >= len(day) or (end is not None and start >= end):
+        return None
+    ref = day[start].open
+    classes, exits = [], []
+    for sm, tm in combos:
+        stop, take = levels(ref, atr, sm, tm)
+        if stop <= 0 or take <= ref:
+            classes.append(-1)
+            exits.append(float("nan"))
+            continue
+        if arrays is not None:
+            c, x = scan(arrays, start, int(stop), int(take))
+            classes.append(c)
+            exits.append(float(x))
+        else:
+            q = LabelParams(
+                **{
+                    **{k: getattr(p, k) for k in p.__dataclass_fields__},
+                    "atr_stop_mult": sm,
+                    "atr_take_mult": tm,
+                }
+            )
+            out = label(day, start, atr, q)
+            if out is None:
+                return None
+            classes.append(out.cls)
+            exits.append(float(out.raw_exit))
+    return classes, exits
+
+
 def build_dataset(
     data_dir: Path,
     symbols: list[str],
     p: LabelParams,
     *,
+    combos: Sequence[Combo] | None = None,
     stride: int = 5,
     since: date | None = None,
     until: date | None = None,
@@ -125,10 +181,15 @@ def build_dataset(
     ma_slow: int = 20,
     progress: Callable[[str], None] = lambda _: None,
 ) -> Dataset:
+    if p.atr_minutes not in (1, 15):
+        raise ValueError("atr_minutes 는 1 또는 15")
+    combos = list(combos or [(p.atr_stop_mult, p.atr_take_mult)])
     indexes = load_indexes(data_dir, since=since, until=until)
     progress(f"지수: {', '.join(indexes) or '없음'}")
     rows_x: list[list[float | None]] = []
-    cols: dict[str, list[float]] = {k: [] for k in ("y", "ret", "ts", "day", "sym", "rule", "ma", "sampled")}
+    rows_cls: list[list[int]] = []
+    rows_exit: list[list[float]] = []
+    cols: dict[str, list[float]] = {k: [] for k in ("ref", "ts", "day", "sym", "rule", "ma", "sampled")}
     minute = timedelta(minutes=1)
     rule_scorer = RulePriceScorer()
 
@@ -145,6 +206,7 @@ def build_dataset(
         days = by_day(bars)
         for day in days:
             d_int = int(kst_trade_date(day[0].start_ts).strftime("%Y%m%d"))
+            arrays = DayArrays.of(day, p)
             for i, b in enumerate(day):
                 snap = book.add(b)
                 feats = fb.update(b, snap, indexes)
@@ -160,15 +222,17 @@ def build_dataset(
                 sampled = i % stride == 0
                 if not (sampled or golden):
                     continue
-                if snap.atr14 is None or not can_enter(b.start_ts + minute, p):
+                atr = snap.atr14 if p.atr_minutes == 1 else fb.atr15.value
+                if atr is None or atr <= 0 or not can_enter(b.start_ts + minute, p):
                     continue
-                out = label(day, i + 1, snap.atr14, p)
-                if out is None:
+                out = _outcomes(day, arrays, i + 1, atr, p, combos)
+                if out is None or all(c < 0 for c in out[0]):
                     continue
                 part = rule_scorer.score(symbol, snap, b.start_ts).parts[0]
                 rows_x.append(feats)
-                cols["y"].append(1.0 if out.win else 0.0)
-                cols["ret"].append(out.net_ret)
+                rows_cls.append(out[0])
+                rows_exit.append(out[1])
+                cols["ref"].append(float(day[i + 1].open))
                 cols["ts"].append((b.start_ts + minute).timestamp())
                 cols["day"].append(float(d_int))
                 cols["sym"].append(float(si))
@@ -177,13 +241,16 @@ def build_dataset(
                 cols["sampled"].append(1.0 if sampled else 0.0)
         progress(f"{symbol}: {len(bars)}봉 · {len(days)}일 → 표본 {len(rows_x) - n0}")
 
-    X = np.array([[np.nan if v is None else v for v in r] for r in rows_x], dtype=np.float32)
-    if len(rows_x) == 0:
+    k = len(combos)
+    if rows_x:
+        X = np.array([[np.nan if v is None else v for v in r] for r in rows_x], dtype=np.float32)
+    else:
         X = np.zeros((0, len(FEATURES)), dtype=np.float32)
     return Dataset(
         X=X,
-        y=np.array(cols["y"], dtype=np.int8),
-        ret=np.array(cols["ret"], dtype=np.float32),
+        cls=np.array(rows_cls, dtype=np.int8).reshape(-1, k),
+        ref=np.array(cols["ref"], dtype=np.float64),
+        exit=np.array(rows_exit, dtype=np.float64).reshape(-1, k),
         ts=np.array(cols["ts"], dtype=np.int64),
         day=np.array(cols["day"], dtype=np.int32),
         sym=np.array(cols["sym"], dtype=np.int16),
@@ -191,4 +258,5 @@ def build_dataset(
         ma=np.array(cols["ma"], dtype=np.int8),
         sampled=np.array(cols["sampled"], dtype=np.int8),
         symbols=list(symbols),
+        combos=combos,
     )

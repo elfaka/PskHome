@@ -37,6 +37,7 @@ FEATURES: tuple[str, ...] = (
     "rsi",
     "macd_hist_pct",
     "atr_pct",
+    "atr15_pct",
     "vwap_gap",
     "sma_gap",
     "volume_ratio",
@@ -56,6 +57,52 @@ def _div(a: Decimal | None, b: Decimal | None) -> float | None:
     if a is None or b is None or b == 0:
         return None
     return float(a / b)
+
+
+class AtrTrack:
+    """N분봉 ATR(14, Wilder) — 1분봉을 정규장 시작(09:00)부터 N분씩 묶는다. **다 끝난 묶음만** 반영한다.
+
+    묶음의 마지막 분 봉이 들어오면 그 묶음을 바로 닫는다 (예: 15분이면 09:14 봉이 끝날 때 09:00 묶음 완성).
+    마지막 분 봉이 빠졌으면 다음 묶음의 첫 봉이 올 때 닫는다. 날을 넘어 이어간다 (TR 은 직전 묶음 종가 기준).
+    """
+
+    def __init__(self, minutes: int, period: int = 14) -> None:
+        self.minutes = minutes
+        self.period = period
+        self._key: tuple[date, int] | None = None
+        self._open = self._high = self._low = self._close = Decimal(0)
+        self._prev_close: Decimal | None = None
+        self._seed: list[Decimal] = []
+        self.value: Decimal | None = None
+
+    def _close_bucket(self) -> None:
+        tr = self._high - self._low
+        if self._prev_close is not None:
+            tr = max(tr, abs(self._high - self._prev_close), abs(self._low - self._prev_close))
+        self._prev_close = self._close
+        if self.value is None:
+            self._seed.append(tr)
+            if len(self._seed) == self.period:
+                self.value = sum(self._seed, Decimal(0)) / self.period
+        else:
+            self.value = (self.value * (self.period - 1) + tr) / self.period
+        self._key = None
+
+    def add(self, bar: Bar) -> Decimal | None:
+        k = to_kst(bar.start_ts)
+        offset = k.hour * 60 + k.minute - SESSION_OPEN_MINUTES
+        key = (k.date(), offset // self.minutes)
+        if self._key is not None and key != self._key:
+            self._close_bucket()  # 마지막 분 봉이 빠진 묶음
+        if self._key is None:
+            self._key = key
+            self._open, self._high, self._low = bar.open, bar.high, bar.low
+        else:
+            self._high, self._low = max(self._high, bar.high), min(self._low, bar.low)
+        self._close = bar.close
+        if (offset + 1) % self.minutes == 0:
+            self._close_bucket()
+        return self.value
 
 
 @dataclass(slots=True)
@@ -125,11 +172,13 @@ class FeatureBuilder:
 
     def __init__(self) -> None:
         self.day = DayTrack()
+        self.atr15 = AtrTrack(15)
 
     def update(
         self, bar: Bar, snap: IndicatorSnapshot, indexes: dict[str, IndexTrack] | None = None
     ) -> list[float | None]:
         self.day.add(bar)
+        atr15 = self.atr15.add(bar)
         d = self.day
         close = bar.close
         k = to_kst(bar.start_ts)
@@ -146,6 +195,7 @@ class FeatureBuilder:
             float(snap.rsi14) / 100 if snap.rsi14 is not None else None,
             _div(snap.macd_hist, close),
             _div(snap.atr14, close),
+            _div(atr15, close),
             _ratio(close, snap.vwap),
             _ratio(close, snap.sma20),
             float(snap.volume_ratio) if snap.volume_ratio is not None else None,

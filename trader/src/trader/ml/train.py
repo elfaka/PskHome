@@ -1,10 +1,16 @@
-"""학습·검증 (`trader ml train`) — LightGBM, 날짜 순서로 나눈 검증, 비용 차감 매매 성과로 평가.
+"""학습·검증 (`trader ml train`) — 배수 조합 비교, 앞→뒤로 미는 검증(walk-forward), 마지막 최종 확인 구간.
 
-검증 (미래 정보가 섞이지 않게):
-- 날짜를 시간순으로 놓고 뒤쪽 `test_frac` 을 `folds` 개 구간으로 나눈다
-- 구간마다 그 앞 날짜로만 학습한다. 시험 직전 `embargo_days` 일은 뺀다
-- 학습 날짜의 뒤쪽 15% 는 조기 종료와 "상위 N%" 기준 확률을 정하는 데만 쓴다 (시험 구간으로 기준을 정하지 않는다)
-평가는 적중률이 아니라 거래 성과: 거래 수·승률·평균 순수익·손익비(profit factor)·누적·최대 낙폭.
+기간 나누기 (날짜 순서, 미래 정보가 섞이지 않게):
+    [ 개발 구간 ........................................ ][ 최종 확인 구간 (마지막 holdout_frac) ]
+                       [ wf 1 ][ wf 2 ][ wf 3 ][ wf 4 ]
+- walk-forward: 개발 구간 뒤쪽 `wf_frac` 을 `folds` 개로 나누고, 구간마다 그 앞 날짜로만 학습해 시험한다 (시험 직전 1일은 뺀다)
+- 학습 날짜의 뒤쪽 15% 는 조기 종료와 "상위 N%" 기준 점수를 정하는 데만 쓴다
+- 배수 조합·상위 N% 는 walk-forward 성과로만 고른다. **최종 확인 구간은 고른 설정 하나로 마지막에 한 번만** 본다
+- 고르는 기준: 거래가 충분하고(`min_trades`), **슬리피지를 `stress_bps`(20bp)로 올려도 평균 순수익이 0보다 큰** 것 중
+  기본 슬리피지에서 거래당 평균 순수익이 가장 높은 것. 없으면 "실전 후보 없음"
+
+모델: LightGBM 다중 분류 (손절 도달 / 목표 도달 / 시간 만료). 점수 = P(목표) − P(손절).
+평가: 거래 수·목표/손절/만료 비율·순수익 > 0 비율·거래당 평균 순수익·손익비(PF)·누적·최대 낙폭 — 슬리피지 두 가지로.
 거래가 겹치는 것은 따지지 않은 근사다 (같은 종목에 이미 보유 중이면 엔진은 더 사지 않는다).
 """
 
@@ -22,13 +28,14 @@ import lightgbm as lgb
 import numpy as np
 import numpy.typing as npt
 
-from trader.ml.dataset import Dataset
+from trader.ml.dataset import Combo, Dataset
 from trader.ml.features import FEATURES
-from trader.ml.labels import LabelParams
+from trader.ml.labels import CLASS_NAMES, STOP, TAKE, TIMEOUT, LabelParams
 
 PARAMS: dict[str, Any] = {
-    "objective": "binary",
-    "learning_rate": 0.03,
+    "objective": "multiclass",
+    "num_class": 3,
+    "learning_rate": 0.05,
     "num_leaves": 31,
     "min_data_in_leaf": 200,
     "feature_fraction": 0.8,
@@ -40,18 +47,19 @@ PARAMS: dict[str, Any] = {
     "deterministic": True,
     "force_row_wise": True,
 }
-MAX_ROUNDS = 2000
-EARLY_STOP = 100
-TOP_SHARES = (0.20, 0.10, 0.05, 0.02)
-RULE_THRESHOLDS = (20, 24)  # 규칙 가격 점수 (30점 만점) — 점수 전략의 가격 항목 기준과 비교용
+MAX_ROUNDS = 1000
+EARLY_STOP = 50
+TOP_SHARES = (0.20, 0.10, 0.05)
+RULE_THRESHOLD = 24  # 규칙 가격 점수 (30점 만점) 기준선
 MIN_ROWS = 2000
 
-Floats = npt.NDArray[np.float64]
+Idx = npt.NDArray[np.intp]
 Mask = npt.NDArray[np.bool_]
+Stats = dict[str, float | int | None]
 
 
 def auc(y: npt.NDArray[Any], p: npt.NDArray[Any]) -> float | None:
-    """순위 기반 AUC (같은 값은 평균 순위)."""
+    """순위 기반 AUC (같은 값은 평균 순위). y 는 0/1."""
     pos = int((y == 1).sum())
     neg = len(y) - pos
     if pos == 0 or neg == 0:
@@ -69,15 +77,15 @@ def auc(y: npt.NDArray[Any], p: npt.NDArray[Any]) -> float | None:
     return float((ranks[y == 1].sum() - pos * (pos + 1) / 2) / (pos * neg))
 
 
-def trade_stats(
-    ret: npt.NDArray[Any], ts: npt.NDArray[Any], y: npt.NDArray[Any]
-) -> dict[str, float | int | None]:
+def trade_stats(ret: npt.NDArray[Any], ts: npt.NDArray[Any], cls: npt.NDArray[Any]) -> Stats:
     n = len(ret)
     if n == 0:
         return {
             "n": 0,
-            "take_rate": None,
-            "win_rate": None,
+            "take": None,
+            "stop": None,
+            "timeout": None,
+            "win": None,
             "avg": None,
             "pf": None,
             "total": 0.0,
@@ -89,8 +97,10 @@ def trade_stats(
     peak = np.maximum.accumulate(np.concatenate([[0.0], eq]))[1:]
     return {
         "n": n,
-        "take_rate": float(y.mean()),
-        "win_rate": float((r > 0).mean()),
+        "take": float((cls == TAKE).mean()),
+        "stop": float((cls == STOP).mean()),
+        "timeout": float((cls == TIMEOUT).mean()),
+        "win": float((r > 0).mean()),
         "avg": float(r.mean()),
         "pf": float(gains / losses) if losses > 0 else None,
         "total": float(r.sum()),
@@ -98,31 +108,41 @@ def trade_stats(
     }
 
 
-@dataclass
-class FoldResult:
-    test_from: int
-    test_to: int
-    train_rows: int
-    test_rows: int
-    best_iter: int
-    auc: float | None
-    base_rate: float
-    thresholds: dict[str, float]
-    rows: dict[str, dict[str, float | int | None]] = field(default_factory=dict)
+# ── 기간 나누기 ──────────────────────────────────────────────────────────────
 
 
-@dataclass
-class TrainResult:
-    folds: list[FoldResult]
-    overall: dict[str, dict[str, float | int | None]]
-    overall_auc: float | None
-    best_iters: list[int]
-    importance: list[tuple[str, float]]
+@dataclass(frozen=True)
+class Split:
+    dev_days: npt.NDArray[np.int32]
+    holdout_days: npt.NDArray[np.int32]
+    chunks: list[npt.NDArray[np.int32]]
 
 
-def _fit(X: npt.NDArray[Any], y: npt.NDArray[Any], Xv: npt.NDArray[Any], yv: npt.NDArray[Any]) -> Any:
-    dtrain = lgb.Dataset(X, label=y, feature_name=list(FEATURES), free_raw_data=False)
-    dvalid = lgb.Dataset(Xv, label=yv, reference=dtrain)
+def split_days(
+    days: npt.NDArray[np.int32], *, holdout_frac: float = 0.15, folds: int = 4, wf_frac: float = 0.5
+) -> Split:
+    days = np.unique(days)
+    n_hold = max(1, int(len(days) * holdout_frac))
+    dev, hold = days[:-n_hold], days[-n_hold:]
+    n_wf = max(folds, int(len(dev) * wf_frac))
+    chunks = [c for c in np.array_split(dev[len(dev) - n_wf :], folds) if len(c)]
+    return Split(dev, hold, chunks)
+
+
+def _train_valid_days(
+    days_before: npt.NDArray[np.int32], embargo_days: int = 1
+) -> tuple[npt.NDArray[np.int32], npt.NDArray[np.int32]]:
+    usable = days_before[: max(1, len(days_before) - embargo_days)]
+    n_valid = max(1, int(len(usable) * 0.15))
+    return usable[:-n_valid], usable[-n_valid:]
+
+
+# ── 모델 ─────────────────────────────────────────────────────────────────────
+
+
+def _fit(ds: Dataset, k: int, fit: Idx, valid: Idx) -> Any:
+    dtrain = lgb.Dataset(ds.X[fit], label=ds.cls[fit, k], feature_name=list(FEATURES), free_raw_data=False)
+    dvalid = lgb.Dataset(ds.X[valid], label=ds.cls[valid, k], reference=dtrain)
     return lgb.train(
         PARAMS,
         dtrain,
@@ -132,165 +152,306 @@ def _fit(X: npt.NDArray[Any], y: npt.NDArray[Any], Xv: npt.NDArray[Any], yv: npt
     )
 
 
-def _selections(
-    ds: Dataset, idx: npt.NDArray[np.intp], p: Floats, thresholds: dict[str, float]
-) -> dict[str, Mask]:
-    """시험 행 idx 에서 조건별 매수 행. ML 확률 p 는 idx 와 같은 순서."""
-    sampled = ds.sampled[idx] == 1
-    ma = ds.ma[idx] == 1
-    rule = ds.rule[idx]
-    out: dict[str, Mask] = {"전부 (조건 없음)": sampled}
-    for t in RULE_THRESHOLDS:
-        out[f"규칙 가격 점수 ≥ {t}"] = sampled & (np.nan_to_num(rule, nan=-1) >= t)
-    for name, th in thresholds.items():
-        out[f"ML {name}"] = sampled & (p >= th)
-    out["이동평균 골든크로스"] = ma
-    th20 = thresholds.get("상위 20%")
+def model_score(booster: Any, X: npt.NDArray[Any], iteration: int | None = None) -> npt.NDArray[np.float64]:
+    """P(목표 도달) − P(손절 도달). −1 ~ 1."""
+    if len(X) == 0:
+        return np.zeros(0)
+    prob = booster.predict(X, num_iteration=iteration)
+    return prob[:, TAKE] - prob[:, STOP]  # type: ignore[no-any-return]
+
+
+def _rows(ds: Dataset, k: int, days: npt.NDArray[np.int32], *, sampled_only: bool) -> Idx:
+    m = np.isin(ds.day, days) & (ds.cls[:, k] >= 0)
+    if sampled_only:
+        m &= ds.sampled == 1
+    return np.flatnonzero(m)
+
+
+@dataclass
+class Window:
+    """한 번의 학습·시험: 시험 행, 점수, 기준 점수."""
+
+    test: Idx
+    score: npt.NDArray[np.float64]
+    thresholds: dict[str, float]
+    best_iter: int
+    auc: float | None
+
+
+def _window(
+    ds: Dataset, k: int, before: npt.NDArray[np.int32], test_days: npt.NDArray[np.int32]
+) -> tuple[Window, Any]:
+    fit_days, valid_days = _train_valid_days(before)
+    fit, valid = _rows(ds, k, fit_days, sampled_only=True), _rows(ds, k, valid_days, sampled_only=True)
+    if len(fit) == 0 or len(valid) == 0:
+        raise ValueError("학습·검증할 표본이 없다")
+    booster = _fit(ds, k, fit, valid)
+    it = int(booster.best_iteration) or None
+    sv = model_score(booster, ds.X[valid], it)
+    thresholds = {f"상위 {int(s * 100)}%": float(np.quantile(sv, 1 - s)) for s in TOP_SHARES}
+    test = _rows(ds, k, test_days, sampled_only=False)
+    score = model_score(booster, ds.X[test], it)
+    ts_sampled = ds.sampled[test] == 1
+    a = auc((ds.cls[test, k][ts_sampled] == TAKE).astype(np.int8), score[ts_sampled])
+    return Window(test, score, thresholds, int(booster.best_iteration), a), booster
+
+
+def _conditions(ds: Dataset, w: Window) -> dict[str, Mask]:
+    t = w.test
+    sampled = ds.sampled[t] == 1
+    ma = ds.ma[t] == 1
+    out: dict[str, Mask] = {
+        "전부 (조건 없음)": sampled,
+        f"규칙 가격 점수 ≥ {RULE_THRESHOLD}": sampled & (np.nan_to_num(ds.rule[t], nan=-1) >= RULE_THRESHOLD),
+        "이동평균 골든크로스 (지금 주문 전략)": ma,
+    }
+    for name, th in w.thresholds.items():
+        out[f"ML {name}"] = sampled & (w.score >= th)
+    th20 = w.thresholds.get("상위 20%")
     if th20 is not None:
-        out["골든크로스 + ML 상위 20%"] = ma & (p >= th20)
+        out["골든크로스 + ML 상위 20%"] = ma & (w.score >= th20)
     return out
 
 
-def walk_forward(
-    ds: Dataset,
-    *,
-    folds: int = 4,
-    test_frac: float = 0.4,
-    embargo_days: int = 1,
-    progress: Callable[[str], None] = lambda _: None,
-) -> TrainResult:
-    days = np.unique(ds.day)
-    if len(ds) < MIN_ROWS or len(days) < 20:
-        raise ValueError(f"데이터가 너무 적다: 표본 {len(ds)}개, {len(days)}일 (최소 {MIN_ROWS}개·20일)")
-    n_test = max(folds, int(len(days) * test_frac))
-    test_days = days[len(days) - n_test :]
-    chunks = np.array_split(test_days, folds)
-    results: list[FoldResult] = []
-    all_idx: list[npt.NDArray[np.intp]] = []
-    all_p: list[Floats] = []
-    all_th: list[dict[str, float]] = []
-    gains = np.zeros(len(FEATURES))
-
-    for chunk in chunks:
-        start = chunk[0]
-        cut = days[days < start]
-        train_days = cut[: max(1, len(cut) - embargo_days)]
-        n_valid = max(1, int(len(train_days) * 0.15))
-        fit_days, valid_days = train_days[:-n_valid], train_days[-n_valid:]
-        tr = np.flatnonzero(np.isin(ds.day, fit_days) & (ds.sampled == 1))
-        va = np.flatnonzero(np.isin(ds.day, valid_days) & (ds.sampled == 1))
-        te = np.flatnonzero(np.isin(ds.day, chunk))
-        booster = _fit(ds.X[tr], ds.y[tr], ds.X[va], ds.y[va])
-        pv = booster.predict(ds.X[va], num_iteration=booster.best_iteration)
-        thresholds = {f"상위 {int(s * 100)}%": float(np.quantile(pv, 1 - s)) for s in TOP_SHARES}
-        p = booster.predict(ds.X[te], num_iteration=booster.best_iteration)
-        gains += booster.feature_importance(importance_type="gain", iteration=booster.best_iteration)
-        sel = _selections(ds, te, p, thresholds)
-        te_s = te[ds.sampled[te] == 1]
-        fr = FoldResult(
-            test_from=int(chunk[0]),
-            test_to=int(chunk[-1]),
-            train_rows=len(tr),
-            test_rows=len(te_s),
-            best_iter=int(booster.best_iteration),
-            auc=auc(ds.y[te_s], booster.predict(ds.X[te_s], num_iteration=booster.best_iteration)),
-            base_rate=float(ds.y[te_s].mean()) if len(te_s) else 0.0,
-            thresholds=thresholds,
-            rows={k: trade_stats(ds.ret[te][m], ds.ts[te][m], ds.y[te][m]) for k, m in sel.items()},
-        )
-        results.append(fr)
-        all_idx.append(te)
-        all_p.append(p)
-        all_th.append(thresholds)
-        progress(
-            f"구간 {fr.test_from}~{fr.test_to}: 학습 {fr.train_rows} · 시험 {fr.test_rows} · "
-            f"AUC {fr.auc if fr.auc is None else round(fr.auc, 3)} · 반복 {fr.best_iter}"
-        )
-
-    # 구간을 이어 붙인 전체 시험 성과 (구간마다 자기 기준 확률)
-    overall: dict[str, dict[str, float | int | None]] = {}
+def evaluate(
+    ds: Dataset, k: int, windows: list[Window], p: LabelParams, slips: tuple[float, ...]
+) -> dict[str, dict[str, Stats]]:
+    """창들을 이어 붙인 조건별 성과 — {조건: {"10bp": stats, "20bp": stats}}."""
     masks: dict[str, list[Mask]] = {}
-    for idx, p, th in zip(all_idx, all_p, all_th, strict=True):
-        for k, m in _selections(ds, idx, p, th).items():
-            masks.setdefault(k, []).append(m)
-    idx_all = np.concatenate(all_idx)
-    for k, ms in masks.items():
+    for w in windows:
+        for name, m in _conditions(ds, w).items():
+            masks.setdefault(name, []).append(m)
+    rows = np.concatenate([w.test for w in windows]) if windows else np.zeros(0, dtype=np.intp)
+    out: dict[str, dict[str, Stats]] = {}
+    for name, ms in masks.items():
         m = np.concatenate(ms)
-        overall[k] = trade_stats(ds.ret[idx_all][m], ds.ts[idx_all][m], ds.y[idx_all][m])
-    sampled_all = ds.sampled[idx_all] == 1
-    overall_auc = auc(ds.y[idx_all][sampled_all], np.concatenate(all_p)[sampled_all])
-    imp = sorted(zip(FEATURES, (gains / gains.sum()).tolist(), strict=True), key=lambda t: -t[1])
-    return TrainResult(results, overall, overall_auc, [f.best_iter for f in results], imp)
+        sel = rows[m]
+        out[name] = {
+            f"{s:g}bp": trade_stats(ds.returns(k, p, s)[sel], ds.ts[sel], ds.cls[sel, k]) for s in slips
+        }
+    return out
 
 
-def train_final(ds: Dataset, rounds: int) -> Any:
-    """전체 표본으로 최종 모델 (반복 수는 검증 구간들의 중앙값)."""
-    rows = np.flatnonzero(ds.sampled == 1)
-    dtrain = lgb.Dataset(ds.X[rows], label=ds.y[rows], feature_name=list(FEATURES))
-    return lgb.train(PARAMS, dtrain, num_boost_round=max(1, rounds))
+# ── 배수 조합 비교 + 최종 확인 ───────────────────────────────────────────────
+
+
+@dataclass
+class ComboResult:
+    combo: Combo
+    label_share: dict[str, float]  # 개발 구간 표본의 목표/손절/만료 비율
+    folds: list[dict[str, Any]]
+    wf: dict[str, dict[str, Stats]]
+    auc: float | None
+
+
+@dataclass
+class GridResult:
+    p: LabelParams
+    slips: tuple[float, float]
+    split: Split
+    combos: list[ComboResult]
+    chosen: tuple[Combo, str] | None  # (배수 조합, "ML 상위 N%")
+    reason: str
+    holdout_combo: Combo | None = None
+    holdout_pick: str | None = None
+    holdout: dict[str, dict[str, Stats]] = field(default_factory=dict)
+    holdout_auc: float | None = None
+    importance: list[tuple[str, float]] = field(default_factory=list)
+    booster: Any = None
+    rounds: int = 0
+
+
+def _pick(
+    combos: list[ComboResult], slips: tuple[float, float], min_trades: int
+) -> tuple[tuple[Combo, str] | None, str, tuple[Combo, str]]:
+    base, stress = (f"{s:g}bp" for s in slips)
+    best: tuple[float, Combo, str] | None = None
+    fallback: tuple[float, Combo, str] | None = None
+    for c in combos:
+        for name, s in c.wf.items():
+            if not name.startswith("ML "):
+                continue
+            n, avg, avg_s = s[base]["n"], s[base]["avg"], s[stress]["avg"]
+            if not n or avg is None:
+                continue
+            if fallback is None or avg > fallback[0]:
+                fallback = (avg, c.combo, name)
+            if n >= min_trades and avg_s is not None and avg_s > 0 and (best is None or avg > best[0]):
+                best = (avg, c.combo, name)
+    if fallback is None:
+        raise ValueError("평가할 ML 조건이 없다")
+    if best is None:
+        return (
+            None,
+            f"슬리피지 {slips[1]:g}bp 에서도 평균 순수익이 남고 거래가 {min_trades}건 이상인 설정이 없다",
+            (fallback[1], fallback[2]),
+        )
+    return (
+        (best[1], best[2]),
+        f"슬리피지 {slips[1]:g}bp 에서도 남는 설정 중 {slips[0]:g}bp 평균 순수익이 가장 높다",
+        (best[1], best[2]),
+    )
+
+
+def run_grid(
+    ds: Dataset,
+    p: LabelParams,
+    *,
+    slips: tuple[float, float] = (10.0, 20.0),
+    holdout_frac: float = 0.15,
+    folds: int = 4,
+    wf_frac: float = 0.5,
+    min_trades: int = 200,
+    progress: Callable[[str], None] = lambda _: None,
+) -> GridResult:
+    days = np.unique(ds.day)
+    if len(ds) < MIN_ROWS or len(days) < 30:
+        raise ValueError(f"데이터가 너무 적다: 표본 {len(ds)}개, {len(days)}일 (최소 {MIN_ROWS}개·30일)")
+    split = split_days(ds.day, holdout_frac=holdout_frac, folds=folds, wf_frac=wf_frac)
+    progress(
+        f"개발 {split.dev_days[0]}~{split.dev_days[-1]} ({len(split.dev_days)}일) · "
+        f"최종 확인 {split.holdout_days[0]}~{split.holdout_days[-1]} ({len(split.holdout_days)}일)"
+    )
+    results: list[ComboResult] = []
+    for k, combo in enumerate(ds.combos):
+        dev_rows = _rows(ds, k, split.dev_days, sampled_only=True)
+        share = {CLASS_NAMES[c]: float((ds.cls[dev_rows, k] == c).mean()) for c in (TAKE, STOP, TIMEOUT)}
+        windows: list[Window] = []
+        fold_info: list[dict[str, Any]] = []
+        for chunk in split.chunks:
+            w, _ = _window(ds, k, split.dev_days[split.dev_days < chunk[0]], chunk)
+            windows.append(w)
+            fold_info.append(
+                {"from": int(chunk[0]), "to": int(chunk[-1]), "best_iter": w.best_iter, "auc": w.auc}
+            )
+        wf = evaluate(ds, k, windows, p, slips)
+        sampled = np.concatenate([w.test[ds.sampled[w.test] == 1] for w in windows])
+        scores = np.concatenate([w.score[ds.sampled[w.test] == 1] for w in windows])
+        a = auc((ds.cls[sampled, k] == TAKE).astype(np.int8), scores)
+        results.append(ComboResult(combo, share, fold_info, wf, a))
+        progress(f"손절 {combo[0]} · 목표 {combo[1]} ATR: walk-forward AUC {a if a is None else round(a, 3)}")
+
+    chosen, reason, show = _pick(results, slips, min_trades)
+    k = ds.combo_index(show[0])
+    w, booster = _window(ds, k, split.dev_days, split.holdout_days)
+    holdout = evaluate(ds, k, [w], p, slips)
+    gains = np.array(
+        booster.feature_importance(importance_type="gain", iteration=booster.best_iteration), dtype=np.float64
+    )
+    imp = sorted(zip(FEATURES, (gains / max(gains.sum(), 1e-12)).tolist(), strict=True), key=lambda t: -t[1])
+    return GridResult(
+        p=p,
+        slips=slips,
+        split=split,
+        combos=results,
+        chosen=chosen,
+        reason=reason,
+        holdout_combo=show[0],
+        holdout_pick=show[1],
+        holdout=holdout,
+        holdout_auc=w.auc,
+        importance=imp,
+        booster=booster,
+        rounds=int(booster.best_iteration),
+    )
+
+
+# ── 보고서·저장 ──────────────────────────────────────────────────────────────
 
 
 def _pct(v: float | int | None, digits: int = 2) -> str:
     return "—" if v is None else f"{v * 100:+.{digits}f}%"
 
 
+def _share(v: float | int | None) -> str:
+    return "—" if v is None else f"{v * 100:.0f}%"
+
+
 def _num(v: float | int | None, digits: int = 2) -> str:
     return "—" if v is None else f"{v:.{digits}f}"
 
 
-def report_markdown(
-    version: str, ds: Dataset, p: LabelParams, result: TrainResult, meta: dict[str, Any]
-) -> str:
+def _combo(c: Combo) -> str:
+    return f"손절 {c[0]} · 목표 {c[1]}"
+
+
+def report_markdown(version: str, ds: Dataset, g: GridResult, meta: dict[str, Any]) -> str:
+    p = g.p
+    base, stress = (f"{s:g}bp" for s in g.slips)
+    sp = g.split
     lines = [
         f"# 가격 점수 모델 {version}",
         "",
-        f"- 데이터: {meta['data']['from']} ~ {meta['data']['to']} · {len(meta['data']['symbols'])}종목 · 표본 {meta['data']['rows']}개",
-        f"- 맞힐 대상: 다음 봉 시가에 사면 손절가(ATR×{p.atr_stop_mult})보다 목표가(ATR×{p.atr_take_mult})에 먼저 닿는가 "
-        f"(신규 매수 마감 {p.entry_cutoff:%H:%M}, 장마감 청산 {p.eod_exit:%H:%M})",
-        f"- 비용: 매수 수수료 {p.commission_buy} · 매도 수수료 {p.commission_sell} · 거래세 {p.sell_tax} · 슬리피지 {p.slippage_bps}bp",
-        f"- 시험 구간 전체 AUC: {_num(result.overall_auc, 3)} (0.5 = 찍기)",
+        f"- 데이터: {meta['data']['from']} ~ {meta['data']['to']} · {len(ds.symbols)}종목 · 표본 {meta['data']['rows']}개",
+        f"- 라벨: 다음 봉 시가에 매수 → 목표 도달 / 손절 도달 / 시간 만료({p.eod_exit:%H:%M} 장마감 청산). "
+        f"한 봉에서 둘 다 닿으면 손절. ATR = {p.atr_minutes}분봉 14개",
+        f"- 매수 시간: {p.entry_start:%H:%M} ~ {p.entry_cutoff:%H:%M} (장 초반 제외)",
+        f"- 비용: 매수 수수료 {p.commission_buy} · 매도 수수료 {p.commission_sell} · 거래세 {p.sell_tax} · "
+        f"슬리피지 {base} (민감도 {stress})",
+        f"- 기간: 개발 {sp.dev_days[0]}~{sp.dev_days[-1]} ({len(sp.dev_days)}일) · walk-forward {len(sp.chunks)}구간 "
+        f"{sp.chunks[0][0]}~{sp.chunks[-1][-1]} · **최종 확인 {sp.holdout_days[0]}~{sp.holdout_days[-1]} ({len(sp.holdout_days)}일, 마지막에 한 번만)**",
         "",
-        "## 시험 구간 성과 (학습에 쓰지 않은 뒤쪽 날짜, 구간을 이어 붙임)",
+        "## 결론",
         "",
-        "| 조건 | 거래 수 | 목표가 먼저 | 순수익 > 0 | 거래당 평균 | 손익비(PF) | 누적 | 최대 낙폭 |",
-        "|---|---:|---:|---:|---:|---:|---:|---:|",
     ]
-    for k, s in result.overall.items():
+    if g.chosen is None:
         lines.append(
-            f"| {k} | {s['n']} | {_pct(s['take_rate'], 1)} | {_pct(s['win_rate'], 1)} | {_pct(s['avg'], 3)} | "
-            f"{_num(s['pf'])} | {_pct(s['total'], 1)} | {_pct(s['mdd'], 1)} |"
+            f"**실전 후보 없음** — {g.reason}. 아래 최종 확인은 참고로 {base} 평균이 가장 높았던 설정이다."
+        )
+    else:
+        lines.append(f"**고른 설정: {_combo(g.chosen[0])} ATR, {g.chosen[1]}** — {g.reason}.")
+    lines += [
+        "",
+        "## 배수 조합 비교 (walk-forward 시험 구간, 거래당 평균 순수익)",
+        "",
+        f"| 손절·목표 ATR | 목표/손절/만료 | AUC | 전부 {base} | 규칙 ≥ {RULE_THRESHOLD} {base} | 골든크로스 {base} | "
+        f"ML 상위 10% 거래 수 | ML 상위 10% {base} | ML 상위 10% {stress} | ML 상위 5% {base} | ML 상위 5% {stress} |",
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+    ]
+    for c in g.combos:
+        w = c.wf
+        sh = c.label_share
+        lines.append(
+            f"| {_combo(c.combo)} | {_share(sh['목표 도달'])}/{_share(sh['손절 도달'])}/{_share(sh['시간 만료'])} | {_num(c.auc, 3)} | "
+            f"{_pct(w['전부 (조건 없음)'][base]['avg'], 3)} | {_pct(w[f'규칙 가격 점수 ≥ {RULE_THRESHOLD}'][base]['avg'], 3)} | "
+            f"{_pct(w['이동평균 골든크로스 (지금 주문 전략)'][base]['avg'], 3)} | {w['ML 상위 10%'][base]['n']} | "
+            f"{_pct(w['ML 상위 10%'][base]['avg'], 3)} | {_pct(w['ML 상위 10%'][stress]['avg'], 3)} | "
+            f"{_pct(w['ML 상위 5%'][base]['avg'], 3)} | {_pct(w['ML 상위 5%'][stress]['avg'], 3)} |"
+        )
+    hc = g.holdout_combo
+    lines += [
+        "",
+        f"## 최종 확인 구간 — {_combo(hc) if hc else '—'} ATR (학습·선택에 쓰지 않은 마지막 기간)",
+        "",
+        f"AUC (목표 도달 맞히기) {_num(g.holdout_auc, 3)}",
+        "",
+        f"| 조건 | 거래 수 | 목표/손절/만료 | 순수익 > 0 | 평균 {base} | 평균 {stress} | 손익비 {base} | 누적 {base} | 최대 낙폭 {base} |",
+        "|---|---:|---|---:|---:|---:|---:|---:|---:|",
+    ]
+    for name, s in g.holdout.items():
+        b, st = s[base], s[stress]
+        mark = " ← 고른 조건" if name == g.holdout_pick else ""
+        lines.append(
+            f"| {name}{mark} | {b['n']} | {_share(b['take'])}/{_share(b['stop'])}/{_share(b['timeout'])} | {_share(b['win'])} | "
+            f"{_pct(b['avg'], 3)} | {_pct(st['avg'], 3)} | {_num(b['pf'])} | {_pct(b['total'], 1)} | {_pct(b['mdd'], 1)} |"
         )
     lines += [
         "",
-        "누적·최대 낙폭은 거래마다 같은 금액을 넣었다고 본 수익률 합이다 (복리·동시 보유 한도는 따지지 않은 근사).",
+        "누적·최대 낙폭은 거래마다 같은 금액을 넣었다고 본 수익률 합이다 (복리·동시 보유 한도·겹치는 보유는 따지지 않은 근사).",
         "",
-        "## 구간별",
+        "## 특징 중요도 (최종 확인 모델, gain 상위 15)",
         "",
-        "| 시험 구간 | 학습 표본 | 시험 표본 | AUC | 목표가 먼저 (전체) | 반복 | ML 상위 10% 평균 | 규칙 ≥ 24 평균 |",
-        "|---|---:|---:|---:|---:|---:|---:|---:|",
+        "| 특징 | 비중 |",
+        "|---|---:|",
     ]
-    for f in result.folds:
-        lines.append(
-            f"| {f.test_from}~{f.test_to} | {f.train_rows} | {f.test_rows} | {_num(f.auc, 3)} | {_pct(f.base_rate, 1)} | "
-            f"{f.best_iter} | {_pct(f.rows.get('ML 상위 10%', {}).get('avg'), 3)} | "
-            f"{_pct(f.rows.get('규칙 가격 점수 ≥ 24', {}).get('avg'), 3)} |"
-        )
-    lines += ["", "## 특징 중요도 (gain, 상위 15)", "", "| 특징 | 비중 |", "|---|---:|"]
-    for name, share in result.importance[:15]:
-        lines.append(f"| {name} | {share * 100:.1f}% |")
+    for feat, weight in g.importance[:15]:
+        lines.append(f"| {feat} | {weight * 100:.1f}% |")
     return "\n".join(lines) + "\n"
 
 
-def save_model(
-    out_dir: Path,
-    ds: Dataset,
-    p: LabelParams,
-    result: TrainResult,
-    booster: Any,
-    *,
-    extra: dict[str, Any],
-) -> Path:
-    text: str = booster.model_to_string()
+def save_model(out_dir: Path, ds: Dataset, g: GridResult, *, extra: dict[str, Any]) -> Path:
+    """최종 확인에 쓴 모델(개발 구간으로 학습) 그대로 저장한다 — 확인한 것과 저장한 것이 같다."""
+    text: str = g.booster.model_to_string(num_iteration=g.booster.best_iteration)
     digest = hashlib.sha256(text.encode()).hexdigest()
     now = datetime.now(UTC)
     version = f"lgbm-{now:%Y%m%d}-{digest[:8]}"
@@ -298,14 +459,21 @@ def save_model(
     d.mkdir(parents=True, exist_ok=True)
     (d / "model.txt").write_text(text, encoding="utf-8")
     days = np.unique(ds.day)
+    assert g.holdout_combo is not None
     meta: dict[str, Any] = {
         "version": version,
         "created_at": now.isoformat(),
-        "target": "take_before_stop",
+        "target": "take_stop_timeout",
+        "score": "P(take) - P(stop)",
+        "classes": list(CLASS_NAMES),
         "features": list(FEATURES),
-        "label": p.as_dict(),
+        "label": g.p.as_dict(),
+        "combo": {"atr_stop_mult": str(g.holdout_combo[0]), "atr_take_mult": str(g.holdout_combo[1])},
+        "candidate": g.chosen is not None,
+        "pick": g.holdout_pick,
+        "reason": g.reason,
         "params": PARAMS,
-        "rounds": booster.current_iteration(),
+        "rounds": g.rounds,
         "lightgbm": lgb.__version__,
         "sha256": digest,
         "data": {
@@ -313,16 +481,23 @@ def save_model(
             "to": int(days[-1]),
             "symbols": ds.symbols,
             "rows": int((ds.sampled == 1).sum()),
-            "base_rate": float(ds.y[ds.sampled == 1].mean()),
+            "dev": [int(g.split.dev_days[0]), int(g.split.dev_days[-1])],
+            "holdout": [int(g.split.holdout_days[0]), int(g.split.holdout_days[-1])],
         },
-        "validation": {
-            "auc": result.overall_auc,
-            "overall": result.overall,
-            "folds": [f.__dict__ for f in result.folds],
-            "importance": result.importance,
-        },
+        "walk_forward": [
+            {
+                "combo": [str(c.combo[0]), str(c.combo[1])],
+                "label_share": c.label_share,
+                "auc": c.auc,
+                "folds": c.folds,
+                "results": c.wf,
+            }
+            for c in g.combos
+        ],
+        "holdout": {"auc": g.holdout_auc, "results": g.holdout},
+        "importance": g.importance,
         **extra,
     }
     (d / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
-    (d / "report.md").write_text(report_markdown(version, ds, p, result, meta), encoding="utf-8")
+    (d / "report.md").write_text(report_markdown(version, ds, g, meta), encoding="utf-8")
     return d
