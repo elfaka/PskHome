@@ -3,7 +3,7 @@ import request from "supertest";
 
 import { createFakeTossClient, type FakeTossClient } from "../../testing/fakeTossClient.js";
 
-/** `/api/stocksim/history/:symbol`, `/api/stocksim/market/:symbol/history` — 학습 데이터 수집용 1분봉 과거 기록 */
+/** `/api/stocksim/history/:symbol`, `/api/stocksim/market/:symbol/history` — 학습 데이터 수집용 1분봉·일봉 과거 기록 */
 const holder = vi.hoisted(() => ({ client: null as unknown }));
 vi.mock("./toss/tossClient.js", () => ({ getTossClient: () => holder.client }));
 vi.mock("./dart/dartClient.js", () => ({ getDartClient: () => null }));
@@ -89,5 +89,38 @@ describe("1-minute history pages", () => {
     expect(res.body.candles.some((c: { close: string }) => c.close.includes("."))).toBe(true);
     await request(app).get("/api/stocksim/market/KR_BOND_10Y/history").expect(400);
     await request(app).get("/api/stocksim/market/VIX/history").expect(400);
+  });
+
+  it("returns daily pages with interval=1d for stocks and indexes, cached apart from minutes", async () => {
+    toss.dailyCount = 250;
+    const day = await request(app).get("/api/stocksim/history/005930").query({ interval: "1d" }).expect(200);
+    expect(day.body.interval).toBe("1d");
+    expect(day.body.candles).toHaveLength(200);
+    expect(day.body.nextBefore).not.toBeNull();
+    const older = await request(app)
+      .get("/api/stocksim/history/005930")
+      .query({ interval: "1d", before: day.body.nextBefore })
+      .expect(200);
+    expect(older.body.candles).toHaveLength(50);
+    expect(older.body.candles.at(-1).time < day.body.candles[0].time).toBe(true);
+
+    // 같은 종목 1분봉은 일봉 캐시를 쓰지 않는다
+    const minute = await request(app).get("/api/stocksim/history/005930").expect(200);
+    expect(minute.body.interval).toBe("1m");
+    expect(toss.calls.filter((c) => c.method === "getCandles").map((c) => c.args[1])).toEqual(["1d", "1d", "1m"]);
+
+    const index = await request(app).get("/api/stocksim/market/KOSPI/history").query({ interval: "1d" }).expect(200);
+    expect(index.body.interval).toBe("1d");
+    const [call] = toss.calls.filter((c) => c.method === "getIndicatorCandles");
+    expect(call.args.slice(0, 3)).toEqual(["KOSPI", "1d", 200]);
+  });
+
+  it("rejects any other interval without calling Toss", async () => {
+    for (const interval of ["1w", "5m", "1D"]) {
+      const res = await request(app).get("/api/stocksim/history/005930").query({ interval }).expect(400);
+      expect(res.body.error.code).toBe("INVALID_PARAM");
+      await request(app).get("/api/stocksim/market/KOSPI/history").query({ interval }).expect(400);
+    }
+    expect(toss.calls.filter((c) => c.method === "getCandles" || c.method === "getIndicatorCandles")).toHaveLength(0);
   });
 });

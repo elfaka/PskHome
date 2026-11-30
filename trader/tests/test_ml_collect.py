@@ -1,4 +1,4 @@
-"""학습용 1분봉 수집 (`trader ml collect`) — 가짜 백엔드로, 네트워크·DB 없이."""
+"""학습·검증용 1분봉·일봉 수집 (`trader ml collect`) — 가짜 백엔드로, 네트워크·DB 없이."""
 
 from __future__ import annotations
 
@@ -24,11 +24,13 @@ class FakeHistory:
         self.times = [end - timedelta(minutes=i) for i in range(count)]
         self.price = price
         self.calls: list[tuple[str, str | None]] = []
+        self.intervals: list[str | None] = []
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         assert request.method == "GET"
         before = request.url.params.get("before")
         self.calls.append((request.url.path, before))
+        self.intervals.append(request.url.params.get("interval"))
         start = (
             0
             if before is None
@@ -73,7 +75,7 @@ async def run(fake: FakeHistory, tmp: Path, **kw: object) -> object:
     client = fake.client()
     try:
         return await collect_symbol(
-            lambda b: client.history_1m("005930", b),
+            lambda b: client.history("005930", b),
             "005930",
             index=False,
             out_dir=tmp,
@@ -125,7 +127,7 @@ async def test_saves_what_it_got_when_the_backend_fails(tmp_path: Path) -> None:
 
     client = StockSimClient("http://be", transport=httpx.MockTransport(handler))
     r = await collect_symbol(
-        lambda b: client.history_1m("005930", b), "005930", index=False, out_dir=tmp_path, sleep=nosleep
+        lambda b: client.history("005930", b), "005930", index=False, out_dir=tmp_path, sleep=nosleep
     )
     await client.close()
     assert r.stopped.startswith("error") and r.total == 200
@@ -146,11 +148,49 @@ async def test_index_uses_market_path_and_keeps_decimals(tmp_path: Path) -> None
 async def test_client_rejects_bad_symbols_and_payloads() -> None:
     client = FakeHistory(1).client()
     with pytest.raises(StockSimError):
-        await client.history_1m("../orders")
+        await client.history("../orders")
     await client.close()
     bad = StockSimClient(
         "http://be", transport=httpx.MockTransport(lambda r: httpx.Response(200, json={"candles": "x"}))
     )
     with pytest.raises(StockSimError):
-        await bad.history_1m("005930")
+        await bad.history("005930")
     await bad.close()
+
+
+async def test_daily_interval_is_sent_only_for_1d(tmp_path: Path) -> None:
+    fake = FakeHistory(10)
+    await collect(
+        fake.client(),
+        symbols=["005930"],
+        indexes=["KOSPI"],
+        out_dir=tmp_path,
+        since=None,
+        max_pages=5,
+        pause_s=0,
+    )
+    assert set(fake.intervals) == {None}  # 1분봉은 예전과 같은 요청 (interval 없음)
+
+    daily = FakeHistory(10)
+    results = await collect(
+        daily.client(),
+        symbols=["005930"],
+        indexes=["KOSPI"],
+        out_dir=tmp_path / "daily",
+        since=None,
+        max_pages=5,
+        pause_s=0,
+        interval="1d",
+    )
+    assert set(daily.intervals) == {"1d"} and [r.total for r in results] == [10, 10]
+    assert file_for(tmp_path / "daily", "KOSPI", index=True).exists()
+
+
+async def test_client_rejects_other_intervals() -> None:
+    fake = FakeHistory(1)
+    client = fake.client()
+    for interval in ("1w", "5m", "1d&x=1"):
+        with pytest.raises(StockSimError):
+            await client.history("005930", interval=interval)
+    await client.close()
+    assert fake.calls == []

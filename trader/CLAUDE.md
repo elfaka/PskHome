@@ -28,7 +28,7 @@ trader/
 │   ├── control.py         # 운영 설정(DB 원본)·첫 옮기기(resolve_settings)·실시간 반영, 전략 스위치, 적용값·상태 신호 기록 (engine_state)
 │   ├── universe.py        # 오늘 볼 종목: 고정 또는 외국인·기관 순매수 상위 자동 선정 (하루 1번, engine_state universe)
 │   ├── ml/                # 머신러닝 (4단계, 엔진 실행 경로와 분리). DB·운영 안 씀, 결과는 data/ (git 제외)
-│   │   ├── collect.py     #   학습용 1분봉 과거 기록 → data/minutes/{stocks,index}/*.csv (trader ml collect, 이어 받기·재시도)
+│   │   ├── collect.py     #   학습용 1분봉 과거 기록 → data/minutes/{stocks,index}/*.csv (trader ml collect, 이어 받기·재시도). --interval 1d 면 일봉 → data/daily (스윙 검증)
 │   │   ├── features.py    #   특징 — 학습·운영 공용 (봉 완성 시점까지 값만, 지수는 1분 늦춘 값, 15분봉 ATR). FEATURES 를 바꾸면 재학습
 │   │   ├── labels.py      #   라벨 3종(목표·손절·시간 만료) — 다음 봉 시가 매수, ATR 손절·목표, 한 봉에 둘 다면 손절, 15:15 청산, 비용 차감
 │   │   ├── dataset.py     #   CSV → 정규장 봉 → IndicatorBook·특징·라벨 표 (+기준선: 규칙 가격 점수·골든크로스)

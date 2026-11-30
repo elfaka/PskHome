@@ -123,9 +123,14 @@ function indicatorPages(symbol: TossIndicatorSymbol, interval: "1m" | "1d"): Fet
   };
 }
 
-/** 지수 1분봉 한 페이지 그대로 (값은 문자열) — 학습 데이터 수집용 (`history.service.ts`). 시장 화면과 같은 간격을 지킨다 */
-export function getIndexMinutePage(symbol: MarketIndexSymbol, count: number, before?: string): Promise<TossIndicatorCandlePage> {
-  return throttled(() => getTossClient().getIndicatorCandles(symbol, "1m", count, before));
+/** 지수 1분봉·일봉 한 페이지 그대로 (값은 문자열) — 학습 데이터 수집용 (`history.service.ts`). 시장 화면과 같은 간격을 지킨다 */
+export function getIndexCandlePage(
+  symbol: MarketIndexSymbol,
+  interval: "1m" | "1d",
+  count: number,
+  before?: string
+): Promise<TossIndicatorCandlePage> {
+  return throttled(() => getTossClient().getIndicatorCandles(symbol, interval, count, before));
 }
 
 function getDaily(symbol: TossIndicatorSymbol): Promise<CandlePoint[]> {

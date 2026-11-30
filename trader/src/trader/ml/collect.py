@@ -1,4 +1,4 @@
-"""학습용 1분봉 과거 기록 모으기 (`trader ml collect`).
+"""학습·검증용 1분봉·일봉 과거 기록 모으기 (`trader ml collect`, 일봉은 `--interval 1d` → 기본 저장 위치 data/daily).
 
 백엔드 stocksim `history` API 를 과거 쪽으로 한 페이지(최대 200개)씩 이어 불러 종목별 CSV 로 저장한다.
 - 파일: <out>/stocks/<종목>.csv, <out>/index/<지수>.csv — 열 time,open,high,low,close,volume (값은 받은 문자열 그대로)
@@ -200,6 +200,7 @@ async def collect(
     since: date | None,
     max_pages: int,
     pause_s: float,
+    interval: str = "1m",
 ) -> list[CollectResult]:
     """종목·지수를 차례로 받는다 (동시에 받지 않는다 — 토스 한도를 운영과 나눠 쓴다)."""
     results = []
@@ -207,7 +208,7 @@ async def collect(
         for sym, is_index in [(s, False) for s in symbols] + [(s, True) for s in indexes]:
 
             def fetch(before: str | None, sym: str = sym, is_index: bool = is_index) -> Any:
-                return client.history_1m(sym, before, index=is_index)
+                return client.history(sym, before, index=is_index, interval=interval)
 
             r = await collect_symbol(
                 fetch, sym, index=is_index, out_dir=out_dir, since=since, max_pages=max_pages, pause_s=pause_s

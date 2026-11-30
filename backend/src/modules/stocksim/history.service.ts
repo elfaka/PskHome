@@ -1,20 +1,20 @@
 import { HttpError } from "../../lib/httpError.js";
 import { TtlCache } from "../../lib/ttlCache.js";
 import { CANDLE_PAGE } from "./candleSeries.js";
-import { getIndexMinutePage, parseIndexSymbol } from "./market.service.js";
+import { getIndexCandlePage, parseIndexSymbol } from "./market.service.js";
 import { getTossClient } from "./toss/tossClient.js";
 import type { TossCandle } from "./toss/toss.types.js";
 
 /**
- * 1분봉 과거 기록 — 자동매매 머신러닝 학습 데이터용 (`trader ml collect`).
+ * 1분봉·일봉 과거 기록 — 자동매매 학습·검증 데이터용 (`trader ml collect`, `--interval 1d` 는 스윙 검증).
  *
  * 한 번에 토스 한 페이지(최대 200개)만 돌려준다. 과거로 더 가려면 응답의 `nextBefore` 를 다음 `before` 로 넘긴다.
  * 값은 **문자열**이다 — 엔진은 금액을 Decimal 로만 다루고 float 를 받지 않는다 (지수는 소수점이 있다).
  *
  * | 대상 | 토스 한도(초당) | 이 서버 |
  * |---|---|---|
- * | 종목 1분봉 | 20회 (차트·관심종목 화면과 공유) | 호출 간격 `historyThrottle` (수집이 한도를 다 쓰지 않게), 과거 페이지 1시간 캐시 |
- * | 지수 1분봉 | 5회 (MARKET_INDICATOR_CHART) | 시장 화면과 같은 `marketThrottle` |
+ * | 종목 1분봉·일봉 | 20회 (차트·관심종목 화면과 공유) | 호출 간격 `historyThrottle` (수집이 한도를 다 쓰지 않게), 과거 페이지 1시간 캐시 |
+ * | 지수 1분봉·일봉 | 5회 (MARKET_INDICATOR_CHART) | 시장 화면과 같은 `marketThrottle` |
  *
  * 과거 페이지는 바뀌지 않으므로 오래 캐시한다. `before` 가 없는 최신 페이지는 진행 중인 봉이 있어 짧게 둔다.
  */
@@ -28,9 +28,11 @@ export interface HistoryCandle {
   volume: string;
 }
 
+export type HistoryInterval = "1m" | "1d";
+
 export interface HistoryPage {
   symbol: string;
-  interval: "1m";
+  interval: HistoryInterval;
   /** 오래된 것부터 */
   candles: HistoryCandle[];
   /** 더 과거 페이지의 `before`. 없으면 null */
@@ -69,6 +71,13 @@ export function parseBefore(raw: unknown): string | undefined {
   return raw;
 }
 
+/** `interval` — 1m(기본)·1d 만 */
+export function parseInterval(raw: unknown): HistoryInterval {
+  if (raw == null || raw === "") return "1m";
+  if (raw === "1m" || raw === "1d") return raw;
+  throw HttpError.badRequest("interval 은 1m 또는 1d 입니다.", "INVALID_PARAM");
+}
+
 const STOCK_SYMBOL = /^[A-Z0-9]{1,12}$/;
 
 function parseStockSymbol(raw: string): string {
@@ -79,12 +88,13 @@ function parseStockSymbol(raw: string): string {
 
 function toPage(
   symbol: string,
+  interval: HistoryInterval,
   candles: Omit<TossCandle, "currency">[],
   nextBefore: string | null
 ): HistoryPage {
   return {
     symbol,
-    interval: "1m",
+    interval,
     candles: candles
       .map((c) => ({
         time: c.timestamp,
@@ -103,22 +113,24 @@ function cached(key: string, before: string | undefined, load: () => Promise<His
   return (before ? pastCache : latestCache).get(key, load);
 }
 
-/** 종목 1분봉 한 페이지 */
-export function getStockHistory(rawSymbol: string, rawBefore: unknown): Promise<HistoryPage> {
+/** 종목 1분봉·일봉 한 페이지 */
+export function getStockHistory(rawSymbol: string, rawBefore: unknown, rawInterval?: unknown): Promise<HistoryPage> {
   const symbol = parseStockSymbol(rawSymbol);
   const before = parseBefore(rawBefore);
-  return cached(`stock:${symbol}:${before ?? ""}`, before, async () => {
-    const page = await throttled(() => getTossClient().getCandles(symbol, "1m", CANDLE_PAGE, before));
-    return toPage(symbol, page.candles, page.nextBefore);
+  const interval = parseInterval(rawInterval);
+  return cached(`stock:${interval}:${symbol}:${before ?? ""}`, before, async () => {
+    const page = await throttled(() => getTossClient().getCandles(symbol, interval, CANDLE_PAGE, before));
+    return toPage(symbol, interval, page.candles, page.nextBefore);
   });
 }
 
-/** 지수(코스피·코스닥) 1분봉 한 페이지 */
-export function getIndexHistory(rawSymbol: string, rawBefore: unknown): Promise<HistoryPage> {
+/** 지수(코스피·코스닥) 1분봉·일봉 한 페이지 */
+export function getIndexHistory(rawSymbol: string, rawBefore: unknown, rawInterval?: unknown): Promise<HistoryPage> {
   const symbol = parseIndexSymbol(rawSymbol);
   const before = parseBefore(rawBefore);
-  return cached(`index:${symbol}:${before ?? ""}`, before, async () => {
-    const page = await getIndexMinutePage(symbol, CANDLE_PAGE, before);
-    return toPage(symbol, page.candles, page.nextBefore);
+  const interval = parseInterval(rawInterval);
+  return cached(`index:${interval}:${symbol}:${before ?? ""}`, before, async () => {
+    const page = await getIndexCandlePage(symbol, interval, CANDLE_PAGE, before);
+    return toPage(symbol, interval, page.candles, page.nextBefore);
   });
 }

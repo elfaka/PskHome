@@ -4,7 +4,7 @@ trader run                     엔진 실행 (가상매매)
 trader halt --reason "..."     킬스위치 켜기: 신규 주문 차단 + 실행 중 엔진이 미체결 일괄 취소
 trader resume                  킬스위치 끄기
 trader status                  잔고·포지션·미체결·킬스위치 상태 (JSON)
-trader ml collect --symbols ...  학습용 1분봉 과거 기록을 data/minutes 에 모으기 (DB 불필요)
+trader ml collect --symbols ...  학습용 1분봉 과거 기록을 data/minutes 에 모으기 (DB 불필요, --interval 1d 면 일봉 → data/daily)
 trader ml train --commission-buy ... 가격 점수 모델 학습·날짜 순서 검증·보고서 (data/ml/<버전>/)
 
 운영 설정(수수료·한도 등)은 DB 에 있다 — halt/resume/status 는 trader.env 의 DB 접속 정보만으로 동작한다.
@@ -128,10 +128,11 @@ def cmd_ml_collect(args: argparse.Namespace) -> int:
             StockSimClient(base_url, timeout_s=15.0),
             symbols=symbols,
             indexes=indexes,
-            out_dir=Path(args.out),
+            out_dir=Path(args.out or ("data/daily" if args.interval == "1d" else "data/minutes")),
             since=since,
             max_pages=args.max_pages,
             pause_s=args.pause,
+            interval=args.interval,
         )
     )
     return 1 if any(r.stopped.startswith("error") for r in results) else 0
@@ -229,7 +230,8 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--since", default="", help="이 날짜(YYYY-MM-DD)보다 과거로 가면 멈춘다")
     c.add_argument("--max-pages", type=int, default=500, help="종목당 최대 페이지 (1페이지 = 200봉)")
     c.add_argument("--pause", type=float, default=0.3, help="페이지 사이 쉬는 초")
-    c.add_argument("--out", default="data/minutes")
+    c.add_argument("--interval", choices=("1m", "1d"), default="1m", help="봉 주기 (1d = 스윙 검증용 일봉)")
+    c.add_argument("--out", default="", help="저장 위치 (기본: 1m → data/minutes, 1d → data/daily)")
     c.add_argument(
         "--base-url",
         default="",
