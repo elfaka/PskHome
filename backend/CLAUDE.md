@@ -147,6 +147,7 @@ Google Cloud Console 의 "승인된 리디렉션 URI" 와 묶여 있어서 마�
 | `investorFlow.service.ts` | 투자자 동향 확장 — 장중 외국인·기관 수급 스냅샷(서버가 모음), 투자자별 순매수·순매도 상위 종목 |
 | `market.service.ts` | 코스피·코스닥 지수(토스 시장 지표 API), 시장 투자자별 매매대금, 자체 계산 공포·탐욕 지수 |
 | `stockSim.service.ts` | 가상 매매 규칙 (시장가, 체결가=서버가 조회한 현재가) |
+| `history.service.ts` | 1분봉 과거 기록 한 페이지(`before`, 최대 200개, 값은 문자열) — 자동매매 머신러닝 학습 데이터 수집용. 종목은 `historyThrottle`, 지수는 `marketThrottle`, 과거 페이지 1시간 캐시 |
 
 - 추천은 교육용 신호다. 응답의 `disclaimer` 를 화면에 항상 보여준다.
 - 지표·점수 규칙을 바꾸면 `analysis.service.ts` 상단 표, 항목 설명·점수 기준표(`analysis.guide.ts`), `analysis.service.test.ts` 를 함께 고친다.
@@ -183,7 +184,8 @@ Google Cloud Console 의 "승인된 리디렉션 URI" 와 묶여 있어서 마�
 - 로그인 시 세션 ID 를 재발급한다(세션 고정 방지). 같은 쿠키의 Google 로그인(`session.passport`)은 옮겨 담는다
 - trader 로그인은 `session.trader` 에만 있다. Google 로그인으로는 `/api/trader/**` 를 통과할 수 없다
 - 매매 엔진은 Python(`../trader/`)이다. 엔진은 이 백엔드의 **stocksim 공개 GET 엔드포인트로 실시세를 읽는다**
-  (`/api/stocksim/trades/:symbol`, `/orderbook/:symbol`, `/stocks/:symbol/investors/intraday`, `/stocks/:symbol/overview`, `/market`).
+  (`/api/stocksim/trades/:symbol`, `/orderbook/:symbol`, `/stocks/:symbol/investors/intraday`, `/stocks/:symbol/overview`, `/market`,
+  `/rankings/investors`, `/chart/:symbol`, 학습 데이터 수집용 `/history/:symbol`·`/market/:symbol/history`).
   **이 응답 형태(필드 이름·시각의 오프셋 포함 ISO 형식)를 바꾸면 엔진이 깨진다** — `trader/src/trader/marketdata/` 와 그 테스트를 함께 고친다.
   엔진은 토스 키를 갖지 않으므로 토스 호출 한도는 이 백엔드의 캐시가 함께 지킨다. stocksim 주문 API 는 엔진이 쓰지 않는다.
 - **2단계 인증 (TOTP, `totp.ts`)**: RFC 6238 (SHA1·6자리·30초, ±1스텝, 같은 스텝 재사용 금지). 라이브러리 없이 node:crypto 로 구현.

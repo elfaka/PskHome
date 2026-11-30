@@ -4,7 +4,7 @@ import { CandleSeries, type FetchCandlePage } from "./candleSeries.js";
 import { aggregateCandles, kstDate, last, rsi, sma } from "./indicators.js";
 import { getCboeClient, type VixQuote } from "./cboe/cboeClient.js";
 import { buildChartIndicators } from "./marketData.service.js";
-import type { TossIndicatorPrice, TossIndicatorSymbol } from "./toss/toss.types.js";
+import type { TossIndicatorCandlePage, TossIndicatorPrice, TossIndicatorSymbol } from "./toss/toss.types.js";
 import { getTossClient } from "./toss/tossClient.js";
 import type {
   CandlePoint,
@@ -121,6 +121,11 @@ function indicatorPages(symbol: TossIndicatorSymbol, interval: "1m" | "1d"): Fet
       nextBefore: page.nextBefore,
     };
   };
+}
+
+/** 지수 1분봉 한 페이지 그대로 (값은 문자열) — 학습 데이터 수집용 (`history.service.ts`). 시장 화면과 같은 간격을 지킨다 */
+export function getIndexMinutePage(symbol: MarketIndexSymbol, count: number, before?: string): Promise<TossIndicatorCandlePage> {
+  return throttled(() => getTossClient().getIndicatorCandles(symbol, "1m", count, before));
 }
 
 function getDaily(symbol: TossIndicatorSymbol): Promise<CandlePoint[]> {

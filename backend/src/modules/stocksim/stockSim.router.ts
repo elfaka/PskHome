@@ -3,6 +3,7 @@ import { z } from "zod";
 
 import { HttpError } from "../../lib/httpError.js";
 import { getAnalysis } from "./analysis.service.js";
+import { getIndexHistory, getStockHistory } from "./history.service.js";
 import { getIntradayFlows, getInvestorRankings, parseRankingInvestor } from "./investorFlow.service.js";
 import { getIndexChart, getMarketInvestors, getMarketOverview } from "./market.service.js";
 import * as marketData from "./marketData.service.js";
@@ -56,6 +57,11 @@ stockSimRouter.get("/stocksim/chart/:symbol", async (req, res) => {
   res.json(await marketData.getChart(req.params.symbol, parseTimeframe(req.query.timeframe)));
 });
 
+// 1분봉 과거 기록 한 페이지 (자동매매 학습 데이터 수집용) — before=ISO 이전 봉 최대 200개, 값은 문자열, nextBefore 로 이어 받는다
+stockSimRouter.get("/stocksim/history/:symbol", async (req, res) => {
+  res.json(await getStockHistory(req.params.symbol, req.query.before));
+});
+
 // 종목 개요 — 현재가·시고저·52주·상하한가·시가총액·재무 지표
 stockSimRouter.get("/stocksim/stocks/:symbol/overview", async (req, res) => {
   res.json(await getOverview(req.params.symbol));
@@ -87,6 +93,11 @@ stockSimRouter.get("/stocksim/market", async (_req, res) => {
 });
 
 // 지수 차트 (KOSPI · KOSDAQ · VIX) — 종목 차트와 같은 형태. VIX 는 일·주·월봉만
+// 지수(코스피·코스닥) 1분봉 과거 기록 한 페이지 — 위 종목 기록과 같은 형식
+stockSimRouter.get("/stocksim/market/:symbol/history", async (req, res) => {
+  res.json(await getIndexHistory(req.params.symbol, req.query.before));
+});
+
 stockSimRouter.get("/stocksim/market/:symbol/chart", async (req, res) => {
   res.json(await getIndexChart(req.params.symbol, parseTimeframe(req.query.timeframe)));
 });
