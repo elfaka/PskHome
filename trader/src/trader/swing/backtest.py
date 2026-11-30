@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -123,18 +123,25 @@ class Trades:
     days: npt.NDArray[np.int16]  # 보유 거래일 (매수일 포함)
     index_ret: F
     symbols: list[str]
+    _cache: dict[Any, F] = field(default_factory=dict, repr=False)
 
     def __len__(self) -> int:
         return len(self.setting)
 
     def net(self, p: LabelParams, slippage_bps: float) -> F:
-        slip = slippage_bps / 10000
-        cost_in = self.entry * (1 + slip) * (1 + float(p.commission_buy))
-        got = self.exit * (1 - slip) * (1 - float(p.commission_sell) - float(p.sell_tax))
-        return got / cost_in - 1
+        """거래별 비용 차감 수익률 (한 번 계산해 둔다 — 거래가 수백만 건이다)."""
+        key = ("net", p.commission_buy, p.commission_sell, p.sell_tax, slippage_bps)
+        if key not in self._cache:
+            slip = slippage_bps / 10000
+            cost_in = self.entry * (1 + slip) * (1 + float(p.commission_buy))
+            got = self.exit * (1 - slip) * (1 - float(p.commission_sell) - float(p.sell_tax))
+            self._cache[key] = got / cost_in - 1
+        return self._cache[key]
 
     def gross(self) -> F:
-        return self.exit / self.entry - 1
+        if "gross" not in self._cache:
+            self._cache["gross"] = self.exit / self.entry - 1
+        return self._cache["gross"]
 
     def setting_name(self, k: int) -> str:
         cond, rule = self.settings[k]
@@ -152,19 +159,64 @@ def _non_overlapping(signals: npt.NDArray[np.intp], exit_idx: npt.NDArray[np.int
     return taken
 
 
+LIQUIDITY_DAYS = 60
+
+
+def liquidity_top(series: list[Daily], top: int) -> list[Mask]:
+    """판단일마다 그날까지 60거래일 평균 거래대금(종가×거래량) 상위 `top` 종목 = True. top ≤ 0 이면 모두 True.
+
+    그날 알 수 있는 값만 쓴다 — "지금 큰 종목" 으로 과거를 고르는 편향을 줄인다.
+    """
+    if top <= 0:
+        return [np.ones(len(d), dtype=bool) for d in series]
+    tvs = []
+    for d in series:
+        tv = d.close * d.volume
+        m = np.full(len(d), np.nan)
+        if len(d) >= LIQUIDITY_DAYS:
+            c = np.concatenate([[0.0], np.cumsum(tv)])
+            m[LIQUIDITY_DAYS - 1 :] = (c[LIQUIDITY_DAYS:] - c[:-LIQUIDITY_DAYS]) / LIQUIDITY_DAYS
+        tvs.append(m)
+    sid = np.concatenate([np.full(len(d), i, dtype=np.int32) for i, d in enumerate(series)])
+    pos = np.concatenate([np.arange(len(d)) for d in series])
+    dates = np.concatenate([d.date for d in series])
+    tv_all = np.concatenate(tvs)
+    ok = np.isfinite(tv_all)
+    sid, pos, dates, tv_all = sid[ok], pos[ok], dates[ok], tv_all[ok]
+    order = np.lexsort((-tv_all, dates))  # 날짜순, 같은 날은 거래대금 큰 순
+    d_sorted = dates[order]
+    first_of_day = np.flatnonzero(np.concatenate([[True], d_sorted[1:] != d_sorted[:-1]]))
+    group_start = np.repeat(first_of_day, np.diff(np.concatenate([first_of_day, [len(order)]])))
+    rank = np.arange(len(order)) - group_start
+    out = [np.zeros(len(d), dtype=bool) for d in series]
+    chosen = order[rank < top]
+    for s_i, i in zip(sid[chosen].tolist(), pos[chosen].tolist(), strict=True):
+        out[s_i][i] = True
+    return out
+
+
 def build_trades(
-    series: list[Daily], index: Index, *, start: int, rules: list[ExitRule] | None = None
+    series: list[Daily],
+    index: Index,
+    *,
+    start: int,
+    rules: list[ExitRule] | None = None,
+    eligible: list[Mask] | None = None,
+    progress: Callable[[str], None] = lambda _: None,
 ) -> Trades:
     rules = rules or exit_rules()
     settings: list[tuple[str, ExitRule]] = []
     key: dict[tuple[str, ExitRule], int] = {}
-    cols: dict[str, list[Any]] = {k: [] for k in ("setting", "sym", "i", "e", "entry", "exit", "cls")}
-    dates_of: list[npt.NDArray[np.int32]] = []
+    names = ("setting", "sym", "i", "e", "entry", "exit", "cls", "sig", "ent_d", "ex_d")
+    cols: dict[str, list[Any]] = {k: [] for k in names}
     for s_i, d in enumerate(series):
-        dates_of.append(d.date)
+        if s_i and s_i % 200 == 0:
+            progress(f"  거래 만드는 중 {s_i}/{len(series)}종목")
         ind = indicators(d)
         conds = conditions(ind, d.close, index.market_up(d.date))
         in_range = d.date >= start
+        if eligible is not None:
+            in_range = in_range & eligible[s_i]
         for rule in rules:
             oc = outcomes(d, ind.atr, rule)
             ok = in_range & (oc.cls >= 0)
@@ -183,17 +235,16 @@ def build_trades(
                 cols["entry"].append(oc.entry[t])
                 cols["exit"].append(oc.exit[t])
                 cols["cls"].append(oc.cls[t])
+                cols["sig"].append(d.date[t])
+                cols["ent_d"].append(d.date[t + 1])
+                cols["ex_d"].append(d.date[oc.exit_idx[t]])
 
     def cat(name: str, dtype: Any) -> Any:
         return np.concatenate(cols[name]).astype(dtype) if cols[name] else np.zeros(0, dtype=dtype)
 
     sym = cat("sym", np.int16)
     i, e = cat("i", np.int64), cat("e", np.int64)
-    sig = np.array([dates_of[s][x] for s, x in zip(sym.tolist(), i.tolist(), strict=True)], dtype=np.int32)
-    ent_d = np.array(
-        [dates_of[s][x + 1] for s, x in zip(sym.tolist(), i.tolist(), strict=True)], dtype=np.int32
-    )
-    ex_d = np.array([dates_of[s][x] for s, x in zip(sym.tolist(), e.tolist(), strict=True)], dtype=np.int32)
+    sig, ent_d, ex_d = cat("sig", np.int32), cat("ent_d", np.int32), cat("ex_d", np.int32)
     return Trades(
         settings=settings,
         setting=cat("setting", np.int32),
@@ -374,15 +425,17 @@ def run(
     exclude_from: int = 20260814,
     holdout_frac: float = 0.15,
     min_trades: int = 200,
+    universe_top: int = 0,
     progress: Callable[[str], None] = lambda _: None,
 ) -> Result:
-    series = [clean(d) for d in series]
+    series = [d for d in (clean(d) for d in series) if len(d) > 0]
     per = split_periods(index.date, start=start, exclude_from=exclude_from, holdout_frac=holdout_frac)
     progress(
         f"개발 {per.start}~{per.holdout_start} 전 · 최종 확인 {per.holdout_start}~{per.exclude_from} 전 · "
         f"이미 본 기간 {per.exclude_from}~{per.end} (참고)"
     )
-    t = build_trades(series, index, start=start)
+    eligible = liquidity_top(series, universe_top) if universe_top > 0 else None
+    t = build_trades(series, index, start=start, eligible=eligible, progress=progress)
     progress(f"설정 {len(t.settings)}개 · 거래 {len(t)}건")
     dev = per.dev(t)
     dev_stats = {k: stats(t, dev & (t.setting == k), p, slips) for k in range(len(t.settings))}
@@ -426,6 +479,7 @@ def run(
         "clipped": sum(d.clipped for d in series),
         "halted": sum(d.halted for d in series),
         "index": [int(index.date[0]), int(index.date[-1])],
+        "universe_top": universe_top,
     }
     return Result(
         p,
@@ -492,8 +546,13 @@ def report_markdown(r: Result, version: str) -> str:
         f"- 기간: 개발 {per.start}~ (최종 확인 전 청산) · **최종 확인 {per.holdout_start}~{per.exclude_from} 전 (마지막에 한 번만)** · "
         f"이미 본 기간 {per.exclude_from}~{per.end} 은 참고만",
         "- **코스피 대비** = 거래 순수익 − 같은 기간(매수일 시가 → 청산일 종가) 코스피 수익률. 이게 0 보다 커야 지수를 그냥 사는 것보다 낫다",
-        "- 주의: 30종목은 지금 시점에 고른 대형주라(살아남은·커진 종목) 결과가 실제보다 좋게 나온다. "
-        "동시 보유 한도·자금 배분은 따지지 않은 거래당 평균이다. 코스닥 종목도 코스피와 비교한다",
+        (
+            f"- 매수 대상: 판단일마다 그날까지 60거래일 평균 거래대금 상위 **{r.data['universe_top']}종목** "
+            "(그날 알 수 있는 값으로 고른다). 남는 편향: 상장폐지 종목은 목록에 없어 빠진다"
+            if r.data.get("universe_top")
+            else "- 주의: 종목은 지금 시점에 고른 것이라(살아남은·커진 종목) 결과가 실제보다 좋게 나올 수 있다"
+        ),
+        "- 동시 보유 한도·자금 배분은 따지지 않은 거래당 평균이다. 코스닥 종목도 코스피와 비교한다",
         "",
         "## 결론",
         "",

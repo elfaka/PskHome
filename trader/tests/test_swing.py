@@ -244,3 +244,27 @@ def test_build_trades_skips_days_without_index() -> None:
     t = build_trades([d], idx, start=20200101, rules=[ExitRule(3)])
     a = t.setting == t.settings.index((ALL, ExitRule(3)))
     assert np.isfinite(t.index_ret[a][:2]).all() and np.isnan(t.index_ret[a][-1])
+
+
+def test_liquidity_top_uses_trading_value_known_on_that_day() -> None:
+    from trader.swing.backtest import liquidity_top
+
+    n = 100
+
+    def stock(name: str, vols: np.ndarray) -> Daily:
+        d = daily([(1000.0,) * 4] * n)
+        return Daily(name, d.date, d.open, d.high, d.low, d.close, vols.astype(np.float64))
+
+    a = stock("A", np.full(n, 100))
+    b = stock("B", np.concatenate([np.full(70, 10), np.full(30, 10_000)]))  # 70일째부터 거래가 많아진다
+    top = liquidity_top([a, b], 1)
+    assert not top[0][:59].any() and not top[1][:59].any()  # 60일 평균이 생기기 전에는 아무도 대상이 아니다
+    assert top[0][59:70].all() and not top[1][59:70].any()
+    assert top[1][-1] and not top[0][-1]
+    # 날마다 정확히 1종목
+    assert ((top[0].astype(int) + top[1].astype(int))[59:] == 1).all()
+    # 미래 거래량이 달라져도 그 전 날의 대상은 같다
+    b2 = stock("B", np.full(n, 10))
+    top2 = liquidity_top([a, b2], 1)
+    np.testing.assert_array_equal(top[0][:70], top2[0][:70])
+    assert all(m.all() for m in liquidity_top([a, b], 0))

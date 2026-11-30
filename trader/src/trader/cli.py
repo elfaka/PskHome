@@ -124,6 +124,23 @@ def cmd_ml_collect(args: argparse.Namespace) -> int:
     symbols = [s.strip() for s in args.symbols.split(",") if s.strip()]
     indexes = [s.strip().upper() for s in args.index.split(",") if s.strip()]
     since = date.fromisoformat(args.since) if args.since else None
+    if args.universe == "common":
+        from trader.ml.collect import common_stocks
+
+        async def listed() -> list[dict[str, Any]]:
+            c = StockSimClient(base_url, timeout_s=30.0)
+            try:
+                return await c.universe()
+            finally:
+                await c.close()
+
+        common = common_stocks(asyncio.run(listed()))
+        print(f"상장 보통주 {len(common)}종목 (스팩·우선주·ETF 제외)")
+        symbols = sorted(set(symbols) | set(common))
+    if args.shard:
+        k, n = (int(x) for x in args.shard.split("/"))
+        symbols = [s for i, s in enumerate(symbols) if i % n == k - 1]
+        print(f"나눠 받기 {k}/{n}: {len(symbols)}종목")
     results = asyncio.run(
         collect(
             StockSimClient(base_url, timeout_s=15.0),
@@ -242,6 +259,7 @@ def cmd_swing_backtest(args: argparse.Namespace) -> int:
             exclude_from=ymd(args.exclude_from),
             holdout_frac=args.holdout_frac,
             min_trades=args.min_trades,
+            universe_top=args.universe_top,
             progress=print,
         )
     except ValueError as e:
@@ -271,6 +289,13 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--max-pages", type=int, default=500, help="종목당 최대 페이지 (1페이지 = 200봉)")
     c.add_argument("--pause", type=float, default=0.3, help="페이지 사이 쉬는 초")
     c.add_argument("--interval", choices=("1m", "1d"), default="1m", help="봉 주기 (1d = 스윙 검증용 일봉)")
+    c.add_argument(
+        "--universe",
+        choices=("", "common"),
+        default="",
+        help="common = 상장 보통주 전체를 --symbols 에 더한다",
+    )
+    c.add_argument("--shard", default="", help="여러 개로 나눠 동시에 받을 때 k/n (예: 1/3)")
     c.add_argument("--out", default="", help="저장 위치 (기본: 1m → data/minutes, 1d → data/daily)")
     c.add_argument(
         "--base-url",
@@ -335,6 +360,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     b.add_argument(
         "--min-trades", type=int, default=200, help="실전 후보가 되려면 개발 구간 거래가 이만큼은 있어야"
+    )
+    b.add_argument(
+        "--universe-top",
+        type=int,
+        default=0,
+        help="판단일마다 그날까지 60거래일 평균 거래대금 상위 N종목만 매수 대상 (0 = 모든 종목)",
     )
     b.add_argument("--out", default="data/swing")
     args = p.parse_args(argv)

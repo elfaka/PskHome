@@ -106,6 +106,11 @@ export interface StockSearchItem {
   securityType: string;
 }
 
+/** 상장 종목 목록 한 줄 — 자동매매 스윙 검증의 종목군 (`GET /api/stocksim/universe`) */
+export interface ListedStockItem extends StockSearchItem {
+  isCommonShare: boolean;
+}
+
 export interface CandlePoint {
   time: string;
   open: number;

@@ -185,7 +185,7 @@ Google Cloud Console 의 "승인된 리디렉션 URI" 와 묶여 있어서 마�
 - trader 로그인은 `session.trader` 에만 있다. Google 로그인으로는 `/api/trader/**` 를 통과할 수 없다
 - 매매 엔진은 Python(`../trader/`)이다. 엔진은 이 백엔드의 **stocksim 공개 GET 엔드포인트로 실시세를 읽는다**
   (`/api/stocksim/trades/:symbol`, `/orderbook/:symbol`, `/stocks/:symbol/investors/intraday`, `/stocks/:symbol/overview`, `/market`,
-  `/rankings/investors`, `/chart/:symbol`, 학습 데이터 수집용 `/history/:symbol`·`/market/:symbol/history`).
+  `/rankings/investors`, `/chart/:symbol`, 학습 데이터 수집용 `/history/:symbol`·`/market/:symbol/history`, 스윙 검증 종목군 `/universe`).
   **이 응답 형태(필드 이름·시각의 오프셋 포함 ISO 형식)를 바꾸면 엔진이 깨진다** — `trader/src/trader/marketdata/` 와 그 테스트를 함께 고친다.
   엔진은 토스 키를 갖지 않으므로 토스 호출 한도는 이 백엔드의 캐시가 함께 지킨다. stocksim 주문 API 는 엔진이 쓰지 않는다.
 - **2단계 인증 (TOTP, `totp.ts`)**: RFC 6238 (SHA1·6자리·30초, ±1스텝, 같은 스텝 재사용 금지). 라이브러리 없이 node:crypto 로 구현.

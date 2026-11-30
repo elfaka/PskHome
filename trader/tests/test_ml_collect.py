@@ -194,3 +194,38 @@ async def test_client_rejects_other_intervals() -> None:
             await client.history("005930", interval=interval)
     await client.close()
     assert fake.calls == []
+
+
+def test_common_stocks_keep_only_common_shares() -> None:
+    from trader.ml.collect import common_stocks
+
+    listed = [
+        {"symbol": "005930", "name": "삼성전자", "securityType": "STOCK", "isCommonShare": True},
+        {"symbol": "005935", "name": "삼성전자우", "securityType": "STOCK", "isCommonShare": False},
+        {"symbol": "069500", "name": "KODEX 200", "securityType": "ETF", "isCommonShare": True},
+        {"symbol": "123450", "name": "하나스팩10호", "securityType": "STOCK", "isCommonShare": True},
+        {"symbol": "000660", "name": "SK하이닉스", "securityType": "STOCK", "isCommonShare": True},
+        {"symbol": "000660", "name": "SK하이닉스", "securityType": "STOCK", "isCommonShare": True},
+    ]
+    assert common_stocks(listed) == ["000660", "005930"]
+
+
+async def test_client_reads_the_universe() -> None:
+    body = {"count": 1, "stocks": [{"symbol": "005930", "name": "삼성전자", "isCommonShare": True}]}
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.method == "GET"
+        seen.append(request.url.path)
+        return httpx.Response(200, json=body)
+
+    client = StockSimClient("http://be", transport=httpx.MockTransport(handler))
+    assert (await client.universe())[0]["symbol"] == "005930"
+    await client.close()
+    assert seen == ["/api/stocksim/universe"]
+    bad = StockSimClient(
+        "http://be", transport=httpx.MockTransport(lambda r: httpx.Response(200, json={"stocks": 1}))
+    )
+    with pytest.raises(StockSimError):
+        await bad.universe()
+    await bad.close()

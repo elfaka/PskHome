@@ -40,6 +40,11 @@ function parseTimeframe(raw: unknown): Timeframe {
 }
 
 // 종목 검색 (이름 또는 코드)
+// 코스피·코스닥 상장 종목 전체 (하루 캐시) — 자동매매 스윙 검증의 종목군 수집용
+stockSimRouter.get("/stocksim/universe", async (_req, res) => {
+  res.json(await marketData.listStocks());
+});
+
 stockSimRouter.get("/stocksim/search", async (req, res) => {
   const q = typeof req.query.q === "string" ? req.query.q : "";
   res.json(await marketData.searchStocks(q));

@@ -191,6 +191,19 @@ async def collect_symbol(
     )
 
 
+def common_stocks(listed: list[dict[str, Any]]) -> list[str]:
+    """상장 목록에서 보통주만 (ETF·ETN·리츠 등 STOCK 아닌 것, 우선주, 스팩 제외). 종목 코드 순."""
+    out = {
+        str(s["symbol"])
+        for s in listed
+        if s.get("securityType") == "STOCK"
+        and s.get("isCommonShare") is True
+        and "스팩" not in str(s.get("name", ""))
+        and isinstance(s.get("symbol"), str)
+    }
+    return sorted(out)
+
+
 async def collect(
     client: StockSimClient,
     *,

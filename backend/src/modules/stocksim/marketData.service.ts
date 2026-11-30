@@ -11,6 +11,7 @@ import type {
   Orderbook,
   Quote,
   QuoteWithChange,
+  ListedStockItem,
   StockSearchItem,
   Timeframe,
   TradeTick,
@@ -73,8 +74,8 @@ const quoteAskedAt = new Map<string, number>();
 const QUOTE_HOT_MS = 15_000;
 /** 이보다 최근에 받은 종목은 같이 받지 않는다 */
 const QUOTE_PIGGYBACK_MIN_AGE_MS = 1_000;
-let universe: Cached<StockSearchItem[]> | null = null;
-let universeLoading: Promise<StockSearchItem[]> | null = null;
+let universe: Cached<ListedStockItem[]> | null = null;
+let universeLoading: Promise<ListedStockItem[]> | null = null;
 
 function fresh<T>(entry: Cached<T> | null | undefined, ttl: number): entry is Cached<T> {
   return entry != null && Date.now() - entry.fetchedAt < ttl;
@@ -359,22 +360,30 @@ export async function getInvestorFlows(rawSymbol: string): Promise<InvestorFlowD
   });
 }
 
-async function loadUniverse(): Promise<StockSearchItem[]> {
+async function loadUniverse(): Promise<ListedStockItem[]> {
   const client = getTossClient();
-  const items: StockSearchItem[] = [];
+  const items: ListedStockItem[] = [];
 
   for (const market of ["KOSPI", "KOSDAQ"] as const) {
     if (items.length > 0) {
       await new Promise((resolve) => setTimeout(resolve, STOCK_ALL_INTERVAL_MS));
     }
     const listed = await client.getAllStocks(market);
-    items.push(...listed.map((s) => ({ symbol: s.symbol, name: s.name, market, securityType: s.securityType })));
+    items.push(
+      ...listed.map((s) => ({
+        symbol: s.symbol,
+        name: s.name,
+        market,
+        securityType: s.securityType,
+        isCommonShare: s.isCommonShare,
+      }))
+    );
   }
 
   return items;
 }
 
-async function getUniverse(): Promise<StockSearchItem[]> {
+async function getUniverse(): Promise<ListedStockItem[]> {
   if (fresh(universe, DAY_MS)) return universe.value;
 
   universeLoading ??= loadUniverse()
@@ -387,6 +396,12 @@ async function getUniverse(): Promise<StockSearchItem[]> {
     });
 
   return universeLoading;
+}
+
+/** 코스피·코스닥 상장 종목 전체 (하루 캐시, 토스 목록 그대로) — 자동매매 스윙 검증의 종목군 수집용 */
+export async function listStocks(): Promise<{ count: number; stocks: ListedStockItem[] }> {
+  const stocks = await getUniverse();
+  return { count: stocks.length, stocks };
 }
 
 /** 종목코드 → 종목명 (국내 종목 목록 기준). 목록에 없는 코드는 빠진다. */
@@ -416,5 +431,5 @@ export async function searchStocks(rawQuery: string): Promise<StockSearchItem[]>
     .filter(({ score }) => score >= 0)
     .sort((a, b) => a.score - b.score || a.item.name.length - b.item.name.length)
     .slice(0, SEARCH_LIMIT)
-    .map(({ item }) => item);
+    .map(({ item }) => ({ symbol: item.symbol, name: item.name, market: item.market, securityType: item.securityType }));
 }
