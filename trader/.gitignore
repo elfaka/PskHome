@@ -13,4 +13,5 @@ dist/
 data/minutes/
 data/daily/
 data/ml/
+data/swing/
 data/*.log

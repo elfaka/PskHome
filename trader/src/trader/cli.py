@@ -6,6 +6,7 @@ trader resume                  킬스위치 끄기
 trader status                  잔고·포지션·미체결·킬스위치 상태 (JSON)
 trader ml collect --symbols ...  학습용 1분봉 과거 기록을 data/minutes 에 모으기 (DB 불필요, --interval 1d 면 일봉 → data/daily)
 trader ml train --commission-buy ... 가격 점수 모델 학습·날짜 순서 검증·보고서 (data/ml/<버전>/)
+trader swing backtest --commission-buy ... 일봉 며칠 보유 백테스트, 코스피 대비 (data/swing/<버전>/)
 
 운영 설정(수수료·한도 등)은 DB 에 있다 — halt/resume/status 는 trader.env 의 DB 접속 정보만으로 동작한다.
 """
@@ -213,6 +214,45 @@ def cmd_ml_train(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_swing_backtest(args: argparse.Namespace) -> int:
+    from decimal import Decimal
+    from pathlib import Path
+
+    from trader.ml.labels import LabelParams
+    from trader.swing.backtest import load_series, run, save
+
+    def ymd(v: str) -> int:
+        return int(date.fromisoformat(v).strftime("%Y%m%d"))
+
+    p = LabelParams(
+        commission_buy=Decimal(args.commission_buy),
+        commission_sell=Decimal(args.commission_sell),
+        sell_tax=Decimal(args.sell_tax),
+        slippage_bps=Decimal(args.slippage_bps),
+    )
+    symbols = [s.strip() for s in args.symbols.split(",") if s.strip()]
+    try:
+        series, index = load_series(Path(args.data), symbols)
+        r = run(
+            series,
+            index,
+            p,
+            slips=(float(args.slippage_bps), float(args.stress_slippage_bps)),
+            start=ymd(args.start),
+            exclude_from=ymd(args.exclude_from),
+            holdout_frac=args.holdout_frac,
+            min_trades=args.min_trades,
+            progress=print,
+        )
+    except ValueError as e:
+        print(f"백테스트하지 않음: {e}")
+        return 1
+    d = save(Path(args.out), r)
+    print(f"보고서: {d}")
+    print((d / "report.md").read_text(encoding="utf-8"))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="trader", description="개인용 자동매매 엔진 (1단계: 가상매매)")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -275,8 +315,33 @@ def main(argv: list[str] | None = None) -> int:
     )
     t.add_argument("--out", default="data/ml")
     t.add_argument("--rebuild", action="store_true", help="저장해 둔 학습 데이터를 쓰지 않고 다시 만든다")
+    sw = sub.add_parser("swing", help="스윙(며칠 보유) 검증").add_subparsers(dest="swing_cmd", required=True)
+    b = sw.add_parser("backtest", help="일봉 며칠 보유 백테스트 (코스피 대비, 비용은 설정 화면 값을 넣는다)")
+    b.add_argument("--data", default="data/daily", help="trader ml collect --interval 1d 가 만든 폴더")
+    b.add_argument("--symbols", default="", help="비우면 data/daily/stocks 의 모든 종목")
+    b.add_argument("--commission-buy", required=True, help="매수 수수료율 (예: 0.00015)")
+    b.add_argument("--commission-sell", required=True, help="매도 수수료율")
+    b.add_argument("--sell-tax", required=True, help="매도 거래세율")
+    b.add_argument("--slippage-bps", required=True, help="슬리피지 (편도 bp)")
+    b.add_argument("--stress-slippage-bps", default="20", help="민감도 — 여기서도 코스피를 이겨야 실전 후보")
+    b.add_argument("--start", default="2014-07-01", help="이 날짜부터 판단 (코스피 일봉이 있는 때부터)")
+    b.add_argument(
+        "--exclude-from",
+        default="2026-08-14",
+        help="이 날짜부터는 이미 본 기간 — 고르기·최종 확인에 쓰지 않고 참고로만 (1분봉 학습의 최종 확인 구간)",
+    )
+    b.add_argument(
+        "--holdout-frac", type=float, default=0.15, help="그 앞 마지막 몇 할을 최종 확인용으로 남길지"
+    )
+    b.add_argument(
+        "--min-trades", type=int, default=200, help="실전 후보가 되려면 개발 구간 거래가 이만큼은 있어야"
+    )
+    b.add_argument("--out", default="data/swing")
     args = p.parse_args(argv)
 
+    if args.cmd == "swing":
+        setup_logging("INFO", json_output=False, secrets=[])
+        return cmd_swing_backtest(args)
     if args.cmd == "ml":
         setup_logging("INFO", json_output=False, secrets=[])
         return cmd_ml_collect(args) if args.ml_cmd == "collect" else cmd_ml_train(args)
