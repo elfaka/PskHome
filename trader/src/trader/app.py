@@ -194,6 +194,7 @@ def build_engine(
             killswitch_poll_s=float(s.killswitch_poll_seconds),
             health_check_s=float(s.health_check_seconds),
             eod_exit=s.eod_exit,
+            session_open=s.market_open,
             session_close=s.session_close,
             extra_bar_intervals=(300,) if s.bar_interval_seconds == 60 else (),
         ),

@@ -69,6 +69,8 @@ class EngineConfig:
     killswitch_poll_s: float
     health_check_s: float
     eod_exit: time | None = None
+    # 정규장 시작 (KST). 이보다 이른 체결(NXT 프리마켓 08:00~08:50)은 봉·지표에 넣지 않는다
+    session_open: time = time(9, 0)
     session_close: time = time(15, 30)
     # 기록용 보조 봉 (예: 5분봉)
     extra_bar_intervals: tuple[int, ...] = ()
@@ -157,7 +159,15 @@ class Engine:
         self._fatal: BaseException | None = None
         self._halt_handled = False
         self.recovery: RecoveryReport | None = None
-        self.stats = {"quotes": 0, "bars": 0, "decisions": 0, "orders_sent": 0, "fills": 0, "exits": 0}
+        self.stats = {
+            "quotes": 0,
+            "pre_open_skipped": 0,
+            "bars": 0,
+            "decisions": 0,
+            "orders_sent": 0,
+            "fills": 0,
+            "exits": 0,
+        }
 
     @property
     def strategy(self) -> Strategy:
@@ -250,9 +260,14 @@ class Engine:
             log.exception("warm-up read failed", extra=log_fields(symbol=sym))
             return []
 
+    def _in_session(self, ts: datetime) -> bool:
+        t = to_kst(ts).time()
+        return self.cfg.session_open <= t < self.cfg.session_close
+
     def _feed_history(self, sym: str, bars: list[Bar]) -> None:
         view = PortfolioView(ZERO, ZERO, ZERO)
-        for b in bars:
+        # 정규장 봉만 — 백엔드 1분봉에는 NXT 프리마켓·애프터마켓 봉도 있다
+        for b in (b for b in bars if self._in_session(b.start_ts)):
             snap = self.indicators[sym].add(b)
             for slot in self.strategies:
                 # 판단은 버린다 — 과거 봉으로 주문하지 않는다
@@ -320,6 +335,11 @@ class Engine:
     async def _on_quote(self, q: Quote) -> None:
         if isinstance(self.clock, SimClock):
             self.clock.advance_to(q.ts)
+        if to_kst(q.ts).time() < self.cfg.session_open:
+            # 장 시작 전 체결 — 토스 시세에는 NXT 프리마켓(08:00~08:50) 체결이 섞여 온다.
+            # 봉으로 만들면 09:00 첫 봉과 사이가 비어 "봉 누락"으로 잡히고, 오늘 VWAP 에도 섞인다.
+            self.stats["pre_open_skipped"] += 1
+            return
         self.stats["quotes"] += 1
 
         prev = self.quotes.get(q.symbol)

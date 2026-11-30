@@ -248,7 +248,8 @@ async def test_engine_switches_symbols_and_warms_new_ones(mysql_url: str, db_eng
     eng = build_engine(settings(mysql_url), db=db_engine, take_lock=False)
     seen: list[list[str]] = []
     eng._on_symbols = seen.append
-    start = eng.clock.now() - timedelta(minutes=60)
+    # 지표 채우기는 정규장 봉만 쓴다 — 전날 10:00~10:49 KST (시계는 첫 거래일 09:00)
+    start = eng.clock.now() - timedelta(days=1) + timedelta(hours=1)
 
     async def candles(sym: str) -> list[Bar]:
         return [
