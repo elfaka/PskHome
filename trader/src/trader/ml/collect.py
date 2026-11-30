@@ -5,7 +5,7 @@
 - 이어 받기: 파일이 있으면 ① 최신부터 가진 가장 최근 봉까지 새 봉을 받고 ② 가진 가장 오래된 봉보다 과거를 받는다
 - 같은 시각의 봉은 하나만 (새로 받은 값으로). 정규장 밖 봉(NXT)도 원본 그대로 둔다 — 거르기는 학습 단계에서
 - 멈춤: 더 과거가 없음(빈 페이지·nextBefore 없음) · since 보다 과거 · 페이지 수 한도 · 진행이 없음
-- 중간에 실패해도 그때까지 받은 것은 저장한다
+- 일시 실패(백엔드 503·연결 오류)는 쉬었다가 다시 시도한다 (RETRY_WAITS). 그래도 안 되면 그 종목을 멈추고 받은 것은 저장한다
 
 운영 DB 에는 쓰지 않는다. 토스 한도는 백엔드와 운영 엔진이 같이 쓰므로 페이지 사이를 쉰다 (장 마감 뒤에 돌린다).
 """
@@ -29,6 +29,8 @@ from trader.marketdata.stocksim_client import StockSimClient, StockSimError, par
 log = logging.getLogger(__name__)
 
 COLUMNS = ("time", "open", "high", "low", "close", "volume")
+# 실패 뒤 다시 시도하기 전 쉬는 초 (토스 한도·일시 장애가 풀릴 시간을 준다)
+RETRY_WAITS = (5.0, 15.0, 30.0, 60.0)
 
 Row = tuple[str, str, str, str, str, str]
 FetchPage = Callable[[str | None], Awaitable[tuple[list[dict[str, Any]], str | None]]]
@@ -123,7 +125,17 @@ async def collect_symbol(
         nonlocal pages
         if pages > 0:
             await sleep(pause_s)
-        candles, nxt = await fetch(before)
+        for wait in (*RETRY_WAITS, None):
+            try:
+                candles, nxt = await fetch(before)
+                break
+            except StockSimError as e:
+                if wait is None:
+                    raise
+                log.warning(
+                    "collect retry", extra={"fields": {"symbol": symbol, "wait_s": wait, "err": str(e)[:120]}}
+                )
+                await sleep(wait)
         pages += 1
         return add(candles), nxt
 

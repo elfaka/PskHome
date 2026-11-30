@@ -27,7 +27,12 @@ trader/
 │   ├── storage/           # models(테이블), store(SqlTradingStore), db(엔진·인스턴스 락)
 │   ├── control.py         # 운영 설정(DB 원본)·첫 옮기기(resolve_settings)·실시간 반영, 전략 스위치, 적용값·상태 신호 기록 (engine_state)
 │   ├── universe.py        # 오늘 볼 종목: 고정 또는 외국인·기관 순매수 상위 자동 선정 (하루 1번, engine_state universe)
-│   ├── ml/                # 머신러닝 (4단계). collect: 학습용 1분봉 과거 기록 → data/minutes/*.csv (trader ml collect, DB 안 씀)
+│   ├── ml/                # 머신러닝 (4단계, 엔진 실행 경로와 분리). DB·운영 안 씀, 결과는 data/ (git 제외)
+│   │   ├── collect.py     #   학습용 1분봉 과거 기록 → data/minutes/{stocks,index}/*.csv (trader ml collect, 이어 받기·재시도)
+│   │   ├── features.py    #   특징 — 학습·운영 공용 (봉 완성 시점까지 값만, 지수는 1분 늦춘 값). FEATURES 를 바꾸면 재학습
+│   │   ├── labels.py      #   라벨 — 다음 봉 시가 매수, 위험 관리와 같은 ATR 손절·목표, 한 봉에 둘 다면 손절, 장마감 청산, 비용 차감
+│   │   ├── dataset.py     #   CSV → 정규장 봉 → IndicatorBook·특징·라벨 표 (+기준선: 규칙 가격 점수·골든크로스)
+│   │   └── train.py       #   LightGBM, 날짜 순서 검증(구간마다 앞 날짜로만 학습), 거래 성과 보고서 (trader ml train)
 │   ├── recovery.py        # 재시작 복구
 │   ├── engine.py          # 시세 루프·체결 루프·감시 루프
 │   ├── app.py             # 설정 → 엔진 조립, 스키마 버전 확인
@@ -178,6 +183,9 @@ trader/
   학습 종목 = 순매수 상위에 자주 든 대형주 20~30개. 학습은 개발 PC, 모델 파일은 저장소에 커밋해 이미지에 포함.
   ML-1 수집(`trader ml collect` — 백엔드 `/api/stocksim/history`, 장 마감 뒤에, 운영 엔진과 토스 한도를 나눠 쓴다)
   → ML-2 특징·학습·검증 → ML-3 그림자 전략 "장중 점수 (ML)" → ML-4 주문 전략 교체 판단(사용자).
+  학습: `trader ml train --commission-buy … --commission-sell … --sell-tax … --slippage-bps …` (비용은 기본값 없이 설정 화면 값).
+  결과 `data/ml/<버전>/` model.txt·meta.json(특징·라벨 조건·비용·기간·성능·sha256)·report.md. numpy·lightgbm 은 `ml` 의존성 그룹.
+  특징은 비율이라 float, 라벨의 가격 계산은 Decimal. 미래 정보 없음은 테스트(뒷날을 바꿔도 앞날 행이 같다)로 확인한다.
   시간 순서 분할 검증. 규칙만 / +LLM / +ML 을 가상매매로 비교(`strategy_id`·그림자 전략으로 구분),
   지표는 적중률이 아니라 거래당 기대수익·MDD·손익비·비용 차감 후 수익.
 - **종목 스캐너** (1차 완료 2026-11-27: 외국인·기관 순매수 상위 자동 선정, 아래 "종목 선정"). 다음 후보: 거래대금·변동성 기준 (토스 API 확인 필요).

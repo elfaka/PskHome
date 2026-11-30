@@ -27,6 +27,15 @@ dev = [
   "mypy>=1.13",
 ]
 
+# 머신러닝 (trader ml train). 엔진 실행 경로는 아직 쓰지 않는다 — ML-3 에서 운영 의존성으로 옮긴다
+ml = [
+  "numpy>=2.0,<3",
+  "lightgbm>=4.5,<5",
+]
+
+[tool.uv]
+default-groups = ["dev", "ml"]
+
 [build-system]
 requires = ["hatchling>=1.25"]
 build-backend = "hatchling.build"
@@ -59,3 +68,7 @@ python_version = "3.12"
 strict = true
 mypy_path = "src"
 packages = ["trader"]
+
+[[tool.mypy.overrides]]
+module = ["lightgbm", "lightgbm.*"]
+ignore_missing_imports = true

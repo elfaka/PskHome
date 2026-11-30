@@ -5,6 +5,7 @@ trader halt --reason "..."     킬스위치 켜기: 신규 주문 차단 + 실�
 trader resume                  킬스위치 끄기
 trader status                  잔고·포지션·미체결·킬스위치 상태 (JSON)
 trader ml collect --symbols ...  학습용 1분봉 과거 기록을 data/minutes 에 모으기 (DB 불필요)
+trader ml train --commission-buy ... 가격 점수 모델 학습·날짜 순서 검증·보고서 (data/ml/<버전>/)
 
 운영 설정(수수료·한도 등)은 DB 에 있다 — halt/resume/status 는 trader.env 의 DB 접속 정보만으로 동작한다.
 """
@@ -136,6 +137,65 @@ def cmd_ml_collect(args: argparse.Namespace) -> int:
     return 1 if any(r.stopped.startswith("error") for r in results) else 0
 
 
+def cmd_ml_train(args: argparse.Namespace) -> int:
+    from decimal import Decimal
+    from pathlib import Path
+
+    from trader.ml.collect import file_for
+    from trader.ml.dataset import Dataset, build_dataset
+    from trader.ml.labels import LabelParams
+    from trader.ml.train import save_model, train_final, walk_forward
+
+    data = Path(args.data)
+    symbols = [s.strip() for s in args.symbols.split(",") if s.strip()] or sorted(
+        f.stem for f in (data / "stocks").glob("*.csv")
+    )
+    p = LabelParams(
+        commission_buy=Decimal(args.commission_buy),
+        commission_sell=Decimal(args.commission_sell),
+        sell_tax=Decimal(args.sell_tax),
+        slippage_bps=Decimal(args.slippage_bps),
+        atr_stop_mult=Decimal(args.atr_stop),
+        atr_take_mult=Decimal(args.atr_take),
+        entry_cutoff=datetime.strptime(args.entry_cutoff, "%H:%M").time(),  # noqa: DTZ007 — 시각만 쓴다
+        eod_exit=datetime.strptime(args.eod_exit, "%H:%M").time(),  # noqa: DTZ007
+    )
+    since = date.fromisoformat(args.since) if args.since else None
+    until = date.fromisoformat(args.until) if args.until else None
+    missing = [s for s in symbols if not file_for(data, s, index=False).exists()]
+    if missing:
+        print(f"파일 없는 종목: {', '.join(missing)} (건너뜀)")
+    cache = Path(args.out) / "dataset.npz"
+    key = json.dumps([symbols, p.as_dict(), args.stride, args.since, args.until], sort_keys=True)
+    key_file = cache.with_suffix(".key")
+    if (
+        cache.exists()
+        and key_file.exists()
+        and key_file.read_text(encoding="utf-8") == key
+        and not args.rebuild
+    ):
+        ds = Dataset.load(cache)
+        print(f"저장해 둔 학습 데이터 사용: {cache} ({len(ds)}행)")
+    else:
+        ds = build_dataset(data, symbols, p, stride=args.stride, since=since, until=until, progress=print)
+        ds.save(cache)
+        key_file.write_text(key, encoding="utf-8")
+    print(
+        f"표본 {int((ds.sampled == 1).sum())}개 · 목표가 먼저 비율 {float(ds.y[ds.sampled == 1].mean()):.3f}"
+    )
+    try:
+        result = walk_forward(ds, folds=args.folds, test_frac=args.test_frac, progress=print)
+    except ValueError as e:
+        print(f"학습하지 않음: {e}")
+        return 1
+    rounds = int(sorted(result.best_iters)[len(result.best_iters) // 2])
+    booster = train_final(ds, rounds)
+    d = save_model(Path(args.out), ds, p, result, booster, extra={"stride": args.stride})
+    print(f"모델·보고서: {d}")
+    print((d / "report.md").read_text(encoding="utf-8"))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="trader", description="개인용 자동매매 엔진 (1단계: 가상매매)")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -159,11 +219,29 @@ def main(argv: list[str] | None = None) -> int:
         default="",
         help="백엔드 주소 (기본: trader.env 의 TRADER_STOCKSIM_BASE_URL 또는 https://elfaka.kr)",
     )
+    t = ml.add_parser("train", help="가격 점수 모델 학습·검증 (수수료·세율·슬리피지는 설정 화면 값을 넣는다)")
+    t.add_argument("--data", default="data/minutes")
+    t.add_argument("--symbols", default="", help="비우면 data/minutes/stocks 의 모든 종목")
+    t.add_argument("--commission-buy", required=True, help="매수 수수료율 (예: 0.00015)")
+    t.add_argument("--commission-sell", required=True, help="매도 수수료율")
+    t.add_argument("--sell-tax", required=True, help="매도 거래세율")
+    t.add_argument("--slippage-bps", required=True, help="슬리피지 (bp)")
+    t.add_argument("--atr-stop", default="1.5", help="손절 ATR 배수 (위험 관리 설정과 같게)")
+    t.add_argument("--atr-take", default="3", help="목표 ATR 배수")
+    t.add_argument("--entry-cutoff", default="15:00")
+    t.add_argument("--eod-exit", default="15:15")
+    t.add_argument("--since", default="")
+    t.add_argument("--until", default="")
+    t.add_argument("--stride", type=int, default=5, help="몇 봉마다 표본 하나")
+    t.add_argument("--folds", type=int, default=4)
+    t.add_argument("--test-frac", type=float, default=0.4, help="뒤쪽 몇 할을 시험 구간으로")
+    t.add_argument("--out", default="data/ml")
+    t.add_argument("--rebuild", action="store_true", help="저장해 둔 학습 데이터를 쓰지 않고 다시 만든다")
     args = p.parse_args(argv)
 
     if args.cmd == "ml":
         setup_logging("INFO", json_output=False, secrets=[])
-        return cmd_ml_collect(args)
+        return cmd_ml_collect(args) if args.ml_cmd == "collect" else cmd_ml_train(args)
 
     env = load_env_values()
     s = BootSettings.model_validate(env)
