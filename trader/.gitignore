@@ -17,3 +17,7 @@ data/swing/
 data/*.log
 data/daily-2014/
 data/etf/
+
+# 주식 자동매매 시절 로컬 데이터 백업 (코인 전환, 2026-12-01). git 보관 브랜치 archive/stock-trader 와 짝
+data-archive-stock/
+data/crypto/
