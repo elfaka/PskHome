@@ -53,7 +53,7 @@ describe("TraderDashboard", () => {
 
   it("shows key numbers from decimal strings: equity, P&L, cumulative return, MDD", async () => {
     renderDashboard();
-    expect(await screen.findByText("10,105,926")).toBeInTheDocument();
+    expect((await screen.findAllByText("10,105,926")).length).toBeGreaterThan(0);
     expect(screen.getByText("+105,926")).toBeInTheDocument();
     expect(screen.getByText("+1.06%")).toBeInTheDocument();
     expect((await screen.findAllByText("-0.45%")).length).toBeGreaterThan(0);
@@ -151,12 +151,37 @@ describe("TraderDashboard", () => {
     expect(await screen.findByText("4건")).toBeInTheDocument();
     expect(screen.getByText("매수 2 · 매도 2")).toBeInTheDocument();
     expect(screen.getByText("오늘 1/2 · 전체 5/10")).toBeInTheDocument();
-    expect(screen.getByText("+438")).toBeInTheDocument(); // 거래당 평균 손익
-    expect(screen.getByText("2,920")).toBeInTheDocument(); // 오늘 비용
+    expect(screen.getAllByText("+438").length).toBeGreaterThan(0); // 거래당 평균 손익 (숫자 카드 + 거래 결과)
+    expect(screen.getAllByText("2,920").length).toBeGreaterThan(0); // 오늘 비용 (숫자 카드 + 비용 구성 가운데)
     const rej = screen.getByRole("region", { name: "오늘 막힌 주문 (위험 관리)" });
     expect(within(rej).getByText("손익비 부족")).toBeInTheDocument();
     expect(within(rej).getByText("7건")).toBeInTheDocument();
     expect(within(rej).getByText("예: 비용 차감 손익비 0.92 < 1.5")).toBeInTheDocument();
+  });
+
+  it("shows asset mix, trade result and cost donuts with legends that carry the values", async () => {
+    const { user } = renderDashboard();
+    const mix = await screen.findByRole("region", { name: "자산 구성" });
+    const legend = await within(mix).findByRole("list", { name: "자산 구성 범례" });
+    expect(within(legend).getByText("현금")).toBeInTheDocument();
+    expect(within(legend).getByText("9,124,526")).toBeInTheDocument();
+    expect(within(legend).getByText("삼성전자")).toBeInTheDocument(); // 종목 이름
+    expect(within(legend).getByText("981,400")).toBeInTheDocument();
+    // 도넛을 짚으면 가운데가 그 조각으로 바뀐다
+    const donut = within(mix).getByRole("img", { name: /자산 구성: 현금 9,124,526/ });
+    donut.focus();
+    await user.keyboard("{ArrowRight}");
+    expect(within(mix).getByRole("status")).toHaveTextContent("현금");
+
+    const trades = screen.getByRole("region", { name: "거래 결과" });
+    expect(within(trades).getByRole("status")).toHaveTextContent("50%승률");
+    expect(within(trades).getAllByText("5건").length).toBe(2); // 이긴 5 · 진 5
+    await user.click(within(trades).getByRole("button", { name: "오늘" }));
+    expect(within(trades).getAllByText("1건").length).toBe(2);
+
+    const cost = screen.getByRole("region", { name: "오늘 비용 구성" });
+    expect(within(cost).getByText("2,800")).toBeInTheDocument(); // 세금
+    expect(screen.getByRole("region", { name: "전략별 오늘 활동" })).toBeInTheDocument();
   });
 
   it("shows equity with a drawdown chart that reads out values", async () => {
@@ -268,6 +293,14 @@ describe("TraderDashboard", () => {
     expect(within(log).getByText("13주 × 70,171원")).toBeInTheDocument();
     expect(within(log).getAllByText("이동평균 교차").length).toBeGreaterThan(0);
 
+    // 요약: 종류 도넛을 누르면 그 종류만
+    const kinds = screen.getByRole("region", { name: "종류" });
+    await user.click(within(kinds).getByRole("button", { name: /^체결/ }));
+    expect(within(log).queryByText(/위험 관리가 주문을 막음/)).not.toBeInTheDocument();
+    expect(within(log).getByText("매수 체결")).toBeInTheDocument();
+    await user.click(within(kinds).getByRole("button", { name: /^체결/ }));
+    expect(within(screen.getByRole("region", { name: "수준" })).getByRole("button", { name: /경고\s*3/ })).toBeInTheDocument();
+
     // 수준·종류 거르기
     await user.click(within(log).getByRole("button", { name: "경고 3" }));
     expect(within(log).queryByText("매수 체결")).not.toBeInTheDocument();
@@ -302,12 +335,20 @@ describe("TraderDashboard", () => {
     await user.click(within(table).getAllByRole("button", { name: "자세히" })[0]);
     expect(within(table).getByText(/짧은 이동평균 70,120.0 · 긴 이동평균 70,050.5/)).toBeInTheDocument();
 
+    // 요약: 신호 분포·위험 관리 결과 (목록 기준)
+    const dist = screen.getByRole("region", { name: "신호 분포" });
+    expect(within(dist).getByRole("img", { name: /신호 분포: 매수 3건/ })).toBeInTheDocument();
+    const risk = screen.getByRole("region", { name: "위험 관리 결과" });
+    expect(within(risk).getByRole("status")).toHaveTextContent("33%승인 비율"); // 승인 1 / 위험 관리 결과 3
+
     // 신호 성과: 전략·신호 카드, 기간별
     const perf = screen.getByRole("region", { name: "신호 성과" });
     expect(within(perf).getByText("장중 점수")).toBeInTheDocument();
-    expect(within(perf).getByText("5분 뒤")).toBeInTheDocument();
-    expect(within(perf).getByText("+0.12%")).toBeInTheDocument();
-    expect(within(perf).getByText("75%")).toBeInTheDocument();
+    expect(within(perf).getAllByText("5분 뒤").length).toBeGreaterThan(0);
+    // 그래프: 기간별 평균 수익률 막대(값을 직접 씀) + 승률 링
+    expect(within(perf).getByRole("img", { name: /기간별 평균 수익률: 5분 뒤 \+0\.12%/ })).toBeInTheDocument();
+    expect(within(perf).getByRole("meter", { name: "5분 뒤 승률" })).toHaveAttribute("aria-valuenow", "75");
+    expect(within(perf).getAllByText("75%").length).toBeGreaterThan(0);
     expect(within(perf).getByText("평가 4건 · 대기 1건")).toBeInTheDocument();
   });
 

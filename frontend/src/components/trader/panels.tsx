@@ -58,7 +58,17 @@ import {
   SymbolChartSection,
   UniverseStrip,
 } from "./charts";
+import {
+  ActivitySummary,
+  AssetMixCard,
+  CostMixCard,
+  DecisionSummary,
+  PerformanceChart,
+  StrategyActivityCard,
+  TradeResultCard,
+} from "./insights";
 import { DataTable, Gauge, Kpi, num, Section, Signed, StatusDot, Switch, td, ago } from "./ui";
+import { px, Sparkline } from "./viz";
 
 const SIDE_TEXT: Record<string, string> = { BUY: "매수", SELL: "매도" };
 
@@ -100,7 +110,16 @@ export function OverviewPanel({
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-        <Kpi label="총자산" hint={s?.initialCash ? `시작 ${formatDec(s.initialCash)}` : undefined}>
+        <Kpi
+          label="총자산"
+          hint={s?.initialCash ? `시작 ${formatDec(s.initialCash)}` : undefined}
+          footer={
+            <Sparkline
+              label="평가금액 추이 (일별 시작 + 지금)"
+              values={[...(equity.data?.points ?? []).map((p) => px(p.equity)), ...(s?.equity ? [px(s.equity)] : [])]}
+            />
+          }
+        >
           {formatDec(s?.equity ?? null)}
         </Kpi>
         <Kpi label="오늘 손익" hint={s?.dayStartEquity ? `기준 ${formatDec(s.dayStartEquity)}` : "오늘 기준 없음"}>
@@ -140,6 +159,9 @@ export function OverviewPanel({
 
         <ScoreTrendSection className="lg:col-span-2" scores={scores.data} error={scores.error} />
         <EquitySection equity={equity.data} current={s?.equity ?? null} error={equity.error} />
+        <AssetMixCard summary={s} />
+        <TradeResultCard stats={stats.data} />
+        <CostMixCard stats={stats.data} />
         <Section title="리스크">
           <div className="space-y-4">
             <Gauge
@@ -176,10 +198,11 @@ export function OverviewPanel({
         >
           <StrategyList rows={strategies} status={status} compact />
         </Section>
+        <StrategyActivityCard rows={strategies} className="xl:col-span-2" />
         <RejectionSection stats={stats.data} error={null} />
         <Section
           title="최근 활동"
-          className="xl:col-span-2 2xl:col-span-1"
+          className="lg:col-span-2 xl:col-span-3 2xl:col-span-4"
           aside={
             <button type="button" className="text-xs text-accent-soft-fg hover:underline" onClick={() => onOpen("activity")}>
               전체 보기
@@ -668,6 +691,7 @@ export function DecisionsPanel() {
   const perf = usePolling("perf", getTraderPerformance, 60_000, "신호 성과를 불러오지 못했습니다.");
   return (
     <div className="space-y-4">
+      <DecisionSummary decisions={decisions.data} />
       <Section
         title="판단 기록"
         aside={
@@ -725,8 +749,8 @@ function PerformanceSection({ rows, error }: { rows: TraderPerformanceRow[] | nu
           const done = list.reduce((a, r) => a + r.count, 0);
           const pending = list.reduce((a, r) => a + r.pending, 0);
           return (
-            <figure key={key} className="min-w-0 rounded-card border border-line p-3">
-              <figcaption className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <figure key={key} className="min-w-0 rounded-card border border-line bg-surface p-4">
+              <figcaption className="mb-4 flex flex-wrap items-center justify-between gap-2">
                 <span className="flex items-center gap-2 text-sm font-medium text-fg">
                   {strategyLabel(sid)} <ActionBadge action={action} />
                 </span>
@@ -734,69 +758,73 @@ function PerformanceSection({ rows, error }: { rows: TraderPerformanceRow[] | nu
                   평가 {done}건{pending ? ` · 대기 ${pending}건` : ""}
                 </span>
               </figcaption>
-              <table className="w-full text-xs">
-                <thead>
-                  <tr className="text-left text-[11px] text-fg-subtle">
-                    <th scope="col" className="py-1 font-medium">기간</th>
-                    <th scope="col" className="py-1 font-medium">평균 수익률</th>
-                    <th scope="col" className="py-1 text-right font-medium">승률</th>
-                    <th scope="col" className="py-1 text-right font-medium">최대 유리 / 불리</th>
-                    <th scope="col" className="py-1 text-right font-medium">건수</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {list.map((r) => {
-                    const v = Number(r.avgReturnPct ?? 0);
-                    const w = r.count ? (Math.abs(v) / maxAbs) * 50 : 0;
-                    const up = signOf(r.avgReturnPct) === "up";
-                    const win = Math.max(0, Math.min(100, Number(r.winRate ?? 0) * 100));
-                    return (
-                      <tr key={r.horizon} className="border-t border-line/60">
-                        <td className="py-1.5 text-fg-muted">{HORIZON_LABEL[r.horizon] ?? r.horizon}</td>
-                        <td className="py-1.5">
-                          <div className="flex items-center gap-2">
-                            <span className="relative h-2.5 w-16 shrink-0" aria-hidden>
-                              <span className="absolute inset-y-0 left-1/2 w-px bg-line-strong" />
-                              <span
-                                className={cn("absolute inset-y-0 rounded-sm", up ? "left-1/2 bg-danger" : "right-1/2 bg-info")}
-                                style={{ width: `${w}%` }}
-                              />
-                            </span>
-                            {r.count ? <Signed value={r.avgReturnPct} digits={2} pct /> : <span className="text-fg-subtle">—</span>}
-                          </div>
-                        </td>
-                        <td className="py-1.5 text-right tabular-nums">
-                          {r.count ? (
-                            <span className="inline-flex items-center gap-1.5">
-                              <span className="h-1.5 w-10 overflow-hidden rounded-full bg-surface-2" aria-hidden>
-                                <span className="block h-full rounded-full bg-accent" style={{ width: `${win}%` }} />
+              <PerformanceChart list={list} />
+              <details className="mt-4 border-t border-line pt-2">
+                <summary className="cursor-pointer select-none text-[11px] text-fg-muted">숫자 표로 보기</summary>
+                <table className="w-full text-xs">
+                  <thead>
+                    <tr className="text-left text-[11px] text-fg-subtle">
+                      <th scope="col" className="py-1 font-medium">기간</th>
+                      <th scope="col" className="py-1 font-medium">평균 수익률</th>
+                      <th scope="col" className="py-1 text-right font-medium">승률</th>
+                      <th scope="col" className="py-1 text-right font-medium">최대 유리 / 불리</th>
+                      <th scope="col" className="py-1 text-right font-medium">건수</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {list.map((r) => {
+                      const v = Number(r.avgReturnPct ?? 0);
+                      const w = r.count ? (Math.abs(v) / maxAbs) * 50 : 0;
+                      const up = signOf(r.avgReturnPct) === "up";
+                      const win = Math.max(0, Math.min(100, Number(r.winRate ?? 0) * 100));
+                      return (
+                        <tr key={r.horizon} className="border-t border-line/60">
+                          <td className="py-1.5 text-fg-muted">{HORIZON_LABEL[r.horizon] ?? r.horizon}</td>
+                          <td className="py-1.5">
+                            <div className="flex items-center gap-2">
+                              <span className="relative h-2.5 w-16 shrink-0" aria-hidden>
+                                <span className="absolute inset-y-0 left-1/2 w-px bg-line-strong" />
+                                <span
+                                  className={cn("absolute inset-y-0 rounded-sm", up ? "left-1/2 bg-danger" : "right-1/2 bg-info")}
+                                  style={{ width: `${w}%` }}
+                                />
                               </span>
-                              {formatRatioPct(r.winRate, 0, false)}
-                            </span>
-                          ) : (
-                            "—"
-                          )}
-                        </td>
-                        <td className="py-1.5 text-right tabular-nums">
-                          {r.count ? (
-                            <>
-                              <span className={TONE_TEXT.up}>{formatRatioPct(r.avgMfePct, 2)}</span>
-                              <span className="text-fg-subtle"> / </span>
-                              <span className={TONE_TEXT.down}>{formatRatioPct(r.avgMaePct, 2)}</span>
-                            </>
-                          ) : (
-                            "—"
-                          )}
-                        </td>
-                        <td className="py-1.5 text-right tabular-nums text-fg-muted">
-                          {r.count}
-                          {r.pending ? <span className="text-fg-subtle"> +{r.pending}</span> : null}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+                              {r.count ? <Signed value={r.avgReturnPct} digits={2} pct /> : <span className="text-fg-subtle">—</span>}
+                            </div>
+                          </td>
+                          <td className="py-1.5 text-right tabular-nums">
+                            {r.count ? (
+                              <span className="inline-flex items-center gap-1.5">
+                                <span className="h-1.5 w-10 overflow-hidden rounded-full bg-surface-2" aria-hidden>
+                                  <span className="block h-full rounded-full bg-accent" style={{ width: `${win}%` }} />
+                                </span>
+                                {formatRatioPct(r.winRate, 0, false)}
+                              </span>
+                            ) : (
+                              "—"
+                            )}
+                          </td>
+                          <td className="py-1.5 text-right tabular-nums">
+                            {r.count ? (
+                              <>
+                                <span className={TONE_TEXT.up}>{formatRatioPct(r.avgMfePct, 2)}</span>
+                                <span className="text-fg-subtle"> / </span>
+                                <span className={TONE_TEXT.down}>{formatRatioPct(r.avgMaePct, 2)}</span>
+                              </>
+                            ) : (
+                              "—"
+                            )}
+                          </td>
+                          <td className="py-1.5 text-right tabular-nums text-fg-muted">
+                            {r.count}
+                            {r.pending ? <span className="text-fg-subtle"> +{r.pending}</span> : null}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </details>
             </figure>
           );
         })}
@@ -808,7 +836,7 @@ function PerformanceSection({ rows, error }: { rows: TraderPerformanceRow[] | nu
 // ── 활동 로그 ────────────────────────────────────────────────────────────────
 
 const LEVEL_TEXT: Record<TraderActivity["level"], string> = { error: "오류", warn: "경고", info: "정보" };
-const LEVEL_BAR: Record<TraderActivity["level"], string> = { error: "bg-danger", warn: "bg-warning", info: "bg-line-strong" };
+const LEVEL_DOT: Record<TraderActivity["level"], string> = { error: "bg-danger", warn: "bg-warning", info: "bg-fg-subtle" };
 const CATEGORY_TONE: Record<string, BadgeTone> = {
   trade: "success",
   order: "neutral",
@@ -880,12 +908,19 @@ function ActivityRow({ run, compact }: { run: Run; compact: boolean }) {
   }
   const actor = actorLabel(a.by);
   return (
-    <li className="flex min-w-0 gap-3 py-2">
+    <li className={cn("relative flex min-w-0 gap-3 rounded-control", compact ? "py-1.5" : "px-1 py-2.5 hover:bg-surface-hover/60")}>
       <div className="w-16 shrink-0 text-right tabular-nums">
-        <p className="text-xs text-fg">{a.ts ? KST_HMS.format(new Date(a.ts)) : "—"}</p>
+        <p className="text-xs font-medium text-fg">{a.ts ? KST_HMS.format(new Date(a.ts)) : "—"}</p>
         {n > 1 && oldest.ts && <p className="text-[10px] text-fg-subtle">~{KST_HM.format(new Date(oldest.ts))}부터</p>}
       </div>
-      <span className={cn("w-1 shrink-0 rounded-full", LEVEL_BAR[a.level])} aria-label={LEVEL_TEXT[a.level]} role="img" />
+      {/* 타임라인 점 (세로선은 목록이 그린다) */}
+      <span className="relative z-[1] mt-1 flex w-3 shrink-0 justify-center">
+        <span
+          className={cn("h-2.5 w-2.5 rounded-full ring-4 ring-surface", LEVEL_DOT[a.level], a.level === "error" && "animate-pulse")}
+          aria-label={LEVEL_TEXT[a.level]}
+          role="img"
+        />
+      </span>
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
           <Badge tone={CATEGORY_TONE[cat] ?? "neutral"}>{CATEGORY_LABEL[cat] ?? cat}</Badge>
@@ -935,7 +970,11 @@ export function ActivityList({ items, compact = false, grouped = true }: { items
       {days.map((g) => (
         <div key={g.day} role="listitem">
           {!compact && <p className="sticky top-0 z-10 border-b border-line bg-surface py-1 text-[11px] font-medium text-fg-muted">{g.day}</p>}
-          <ol className="divide-y divide-line/50">
+          <ol className={cn("relative", !compact && "pt-1")}>
+            <span
+              className={cn("absolute top-0 bottom-0 w-px bg-line-strong", compact ? "left-[calc(4rem+0.75rem+0.375rem)]" : "left-[calc(0.25rem+4rem+0.75rem+0.375rem)]")}
+              aria-hidden
+            />
             {g.runs.map((r) => (
               <ActivityRow key={r.head.id} run={r} compact={compact} />
             ))}
@@ -963,6 +1002,8 @@ export function ActivityPanel() {
       active ? "border-accent bg-accent-soft text-accent-soft-fg" : "border-line text-fg-muted hover:bg-surface-hover"
     );
   return (
+    <div className="space-y-4">
+    <ActivitySummary items={all} categoryOf={categoryOf} level={level} category={category} onLevel={setLevel} onCategory={setCategory} />
     <Section title="활동 로그">
       <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
         <div role="group" aria-label="수준" className="flex flex-wrap gap-1">
@@ -990,5 +1031,6 @@ export function ActivityPanel() {
       {activity.error && <Alert className="mb-2">{activity.error}</Alert>}
       <ActivityList items={items} grouped={grouped} />
     </Section>
+    </div>
   );
 }

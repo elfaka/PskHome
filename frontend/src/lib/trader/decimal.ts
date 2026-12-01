@@ -118,3 +118,20 @@ export function shiftLeft(value: string | null | undefined, places: number): str
   const tail = int.slice(int.length - places) + (m[3] ?? "");
   return `${m[1] ?? ""}${head}.${tail}`;
 }
+
+/** Decimal 문자열 합 (BigInt 로 자릿수 그대로). 형식이 틀린 값은 건너뛴다. 하나도 없으면 null */
+export function sumDec(values: (string | null | undefined)[]): string | null {
+  const parsed = values.map((v) => (v == null ? null : DEC.exec(v.trim()))).filter((m): m is RegExpExecArray => m != null);
+  if (parsed.length === 0) return null;
+  const scale = Math.max(0, ...parsed.map((m) => (m[3] ?? "").length));
+  let total = BigInt(0);
+  for (const m of parsed) {
+    const n = BigInt(m[2] + (m[3] ?? "").padEnd(scale, "0"));
+    total += m[1] === "-" ? -n : n;
+  }
+  const neg = total < BigInt(0);
+  const digits = (neg ? -total : total).toString().padStart(scale + 1, "0");
+  const int = digits.slice(0, digits.length - scale);
+  const frac = digits.slice(digits.length - scale);
+  return `${neg ? "-" : ""}${int}${scale ? `.${frac}` : ""}`;
+}

@@ -68,12 +68,24 @@ export function Signed({ value, digits = 0, pct = false }: { value: string | nul
 }
 
 /** 핵심 숫자 카드 (Grafana stat 패널 형태) */
-export function Kpi({ label, children, hint }: { label: string; children: React.ReactNode; hint?: React.ReactNode }) {
+export function Kpi({
+  label,
+  children,
+  hint,
+  footer,
+}: {
+  label: string;
+  children: React.ReactNode;
+  hint?: React.ReactNode;
+  /** 작은 추이선 등 */
+  footer?: React.ReactNode;
+}) {
   return (
-    <div className={cardClass({ className: "min-w-0 p-4" })}>
-      <p className="text-xs text-fg-muted">{label}</p>
-      <p className="mt-1 truncate text-2xl font-semibold tracking-tight tabular-nums text-fg">{children}</p>
+    <div className={cardClass({ className: "flex min-w-0 flex-col p-4" })}>
+      <p className="text-xs font-medium text-fg-muted">{label}</p>
+      <p className="mt-1.5 truncate text-2xl font-semibold tracking-tight tabular-nums text-fg">{children}</p>
       {hint && <p className="mt-1 truncate text-xs text-fg-subtle">{hint}</p>}
+      {footer && <div className="mt-auto pt-2">{footer}</div>}
     </div>
   );
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { cmpDec, formatDec, formatKst, formatRatioPct, shiftLeft, signOf } from "./decimal";
+import { cmpDec, formatDec, formatKst, formatRatioPct, shiftLeft, signOf, sumDec } from "./decimal";
 
 describe("trader decimal formatting (string-only)", () => {
   it("groups thousands and rounds half up", () => {
@@ -54,5 +54,12 @@ describe("trader decimal formatting (string-only)", () => {
     expect(formatDec(shiftLeft("-5000000", 8), 1)).toBe("-0.1");
     expect(shiftLeft("12.5", 2)).toBe("0.125");
     expect(shiftLeft(null, 8)).toBeNull();
+  });
+
+  it("adds decimal strings without floats", () => {
+    expect(sumDec(["0.1", "0.2"])).toBe("0.3");
+    expect(sumDec(["12345678901234567890.0001", "-0.0002", null, "x"])).toBe("12345678901234567889.9999");
+    expect(sumDec(["-5", "2.50"])).toBe("-2.50");
+    expect(sumDec([null])).toBeNull();
   });
 });

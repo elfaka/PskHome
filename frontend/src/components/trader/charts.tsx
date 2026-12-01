@@ -23,6 +23,7 @@ import { cmpDec, formatDec, formatKst, formatRatioPct, shiftLeft, signOf } from 
 import { PART_LABEL, REJECT_TEXT } from "@/lib/trader/labels";
 
 import { Kpi, Section, Signed } from "./ui";
+import { px, Tip, TipRow } from "./viz";
 
 /**
  * /trader 그래프·지표.
@@ -37,9 +38,6 @@ const TraderCandleChart = dynamic(() => import("./TraderCandleChart"), {
   ssr: false,
   loading: () => <Skeleton className="h-full w-full" />,
 });
-
-/** 픽셀 좌표용 (표시는 문자열 그대로) */
-const px = (v: string | null | undefined): number => (v == null || v === "" || Number.isNaN(Number(v)) ? 0 : Number(v));
 
 const KST_HM = new Intl.DateTimeFormat("ko-KR", { timeZone: "Asia/Seoul", hour: "2-digit", minute: "2-digit", hour12: false });
 const hm = (iso: string | null | undefined) => (iso ? KST_HM.format(new Date(iso)) : "—");
@@ -67,32 +65,6 @@ function useHoverIndex(n: number, W: number, P: number) {
     },
   };
   return [n > 0 && i != null ? clamp(i) : null, bind] as const;
-}
-
-/** 짚은 점 위에 띄우는 값 상자 — 오른쪽 절반에서는 왼쪽으로 펼친다 */
-function Tip({ leftPct, children }: { leftPct: number; children: React.ReactNode }) {
-  const right = leftPct > 55;
-  return (
-    <div
-      role="status"
-      className="pointer-events-none absolute top-1 z-10 min-w-32 rounded-control border border-line bg-surface px-2.5 py-1.5 text-[11px] text-fg shadow-raised"
-      style={right ? { right: `${100 - leftPct}%`, marginRight: 8 } : { left: `${leftPct}%`, marginLeft: 8 }}
-    >
-      {children}
-    </div>
-  );
-}
-
-function TipRow({ label, children, swatch }: { label: string; children: React.ReactNode; swatch?: string }) {
-  return (
-    <div className="flex items-center justify-between gap-3 tabular-nums">
-      <span className="flex items-center gap-1.5 text-fg-muted">
-        {swatch && <span className={cn("inline-block h-2 w-2 rounded-sm", swatch)} aria-hidden />}
-        {label}
-      </span>
-      <span>{children}</span>
-    </div>
-  );
 }
 
 function Segmented<T extends string | number>({
