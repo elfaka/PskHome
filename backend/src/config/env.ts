@@ -54,6 +54,9 @@ const envSchema = z.object({
   // --- Cboe 공개 데이터 (모의투자 VIX 지수, 키 불필요) ---
   CBOE_API_BASE_URL: z.string().default("https://cdn-api.cboe.com/api/global"),
 
+  // --- 업비트 공개 시세 (자동매매 코인 시험용 일봉, 키 불필요) ---
+  UPBIT_API_BASE_URL: z.string().default("https://api.upbit.com/v1"),
+
   // --- 자동매매(/trader) 본인 전용 로그인 ---
   // 둘 중 하나라도 없으면 로그인은 항상 실패한다. 해시는 `npm run trader:hash-password` 로 만든다.
   TRADER_ADMIN_USERNAME: z.string().optional(),

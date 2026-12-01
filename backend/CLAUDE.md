@@ -121,6 +121,7 @@ Google Cloud Console 의 "승인된 리디렉션 URI" 와 묶여 있어서 마�
 | `TOSS_API_BASE_URL` | `https://openapi.tossinvest.com` | |
 | `DART_API_KEY` | (없음) | OpenDART. 없으면 재무 지표(PER·PBR 등)만 빠지고 나머지는 동작 |
 | `DART_API_BASE_URL` | `https://opendart.fss.or.kr/api` | |
+| `UPBIT_API_BASE_URL` | `https://api.upbit.com/v1` | 업비트 공개 시세 (자동매매 코인 시험용 일봉). 키 불필요 |
 | `CBOE_API_BASE_URL` | `https://cdn-api.cboe.com/api/global` | Cboe 공개 데이터 (VIX). 키 불필요. 로컬 확인 때 가짜 서버로 바꿀 수 있다 |
 | `TRADER_ADMIN_USERNAME` / `TRADER_ADMIN_PASSWORD_HASH` | (없음) | `/trader` 본인 계정. 없으면 로그인 항상 실패. 해시는 `npm run trader:hash-password` |
 | `TRADER_TOTP_SECRET` | (없음) | 2단계 인증 비밀키(base32). 있으면 로그인·재개·전략 켜기·설정 변경에 6자리 코드. 만들기 `npm run trader:totp-setup` |
@@ -136,6 +137,8 @@ Google Cloud Console 의 "승인된 리디렉션 URI" 와 묶여 있어서 마�
 |---|---|
 | `toss/tossClient.ts` | 토스증권 Open API — **조회 전용**. 주문 API(실계좌 체결)는 노출하지 않는다. 토큰은 client 당 1개라 캐시·단일 발급 |
 | `cboe/cboeClient.ts` | Cboe 공개 데이터 — VIX 현재값(15분 지연)·일별 기록(CSV). 토스 시장 지표에 VIX 가 없어서 쓴다 |
+| `upbit/upbitClient.ts` | 업비트 공개 시세 — 일봉 조회만 (키 없음, 주문·자산 API 없음). 429 는 `[upbit] 429` 로그 + 503 |
+| `cryptoHistory.service.ts` | 코인 원화 일봉 한 페이지 `/crypto/:market/history?to=` (KRW-BTC·KRW-ETH 만, 200개, 오래된 것부터, 값은 문자열, KST 09:00 봉) — 자동매매 코인 시험 수집용. `cryptoThrottle`(200ms), 최신 페이지만 60초 캐시 |
 | `dart/dartClient.ts` | OpenDART — 종목코드→고유번호(zip), 사업보고서 주요계정·배당. 회사별 하루 캐시 |
 | `marketData.service.ts` | 시세·캔들·호가·체결·수급·검색. `TtlCache` 로 토스 rate limit 보호 |
 | `candleSeries.ts` | 봉 묶음 캐시 — 처음엔 200개씩 이어 받고, 만료되면 최신 1페이지만 받아 이어 붙인다. 이어지지 않거나 KST 날짜가 바뀌면 전체를 다시 받는다. 종목·지수 캔들이 같이 쓴다 |
@@ -187,7 +190,7 @@ Google Cloud Console 의 "승인된 리디렉션 URI" 와 묶여 있어서 마�
 - trader 로그인은 `session.trader` 에만 있다. Google 로그인으로는 `/api/trader/**` 를 통과할 수 없다
 - 매매 엔진은 Python(`../trader/`)이다. 엔진은 이 백엔드의 **stocksim 공개 GET 엔드포인트로 실시세를 읽는다**
   (`/api/stocksim/trades/:symbol`, `/orderbook/:symbol`, `/stocks/:symbol/investors/intraday`, `/stocks/:symbol/overview`, `/market`,
-  `/rankings/investors`, `/chart/:symbol`, 학습 데이터 수집용 `/history/:symbol`·`/market/:symbol/history`, 스윙 검증 종목군 `/universe`, 3a 발행주식수 `/shares`).
+  `/rankings/investors`, `/chart/:symbol`, 학습 데이터 수집용 `/history/:symbol`·`/market/:symbol/history`, 스윙 검증 종목군 `/universe`, 3a 발행주식수 `/shares`, 코인 시험 `/crypto/:market/history`).
   **이 응답 형태(필드 이름·시각의 오프셋 포함 ISO 형식)를 바꾸면 엔진이 깨진다** — `trader/src/trader/marketdata/` 와 그 테스트를 함께 고친다.
   엔진은 토스 키를 갖지 않으므로 토스 호출 한도는 이 백엔드의 캐시가 함께 지킨다. stocksim 주문 API 는 엔진이 쓰지 않는다.
 - **2단계 인증 (TOTP, `totp.ts`)**: RFC 6238 (SHA1·6자리·30초, ±1스텝, 같은 스텝 재사용 금지). 라이브러리 없이 node:crypto 로 구현.

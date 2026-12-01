@@ -33,10 +33,12 @@ ALLOWED_PATHS = (
     "/market/{symbol}/history",  # 같은 용도의 지수(코스피·코스닥) 1분봉·일봉
     "/universe",  # 상장 종목 목록 — 스윙 검증 종목군 수집 (trader ml collect --universe common)
     "/shares",  # 발행주식수 (최대 200종목) — 3a 근사 시가총액 (trader swing shares)
+    "/crypto/{market}/history",  # 코인 원화 일봉 (KRW-BTC·KRW-ETH, 업비트 공개 시세) — 코인 시험 (trader swing crypto-collect)
 )
 HISTORY_INTERVALS = ("1m", "1d")
 
 _SYMBOL = re.compile(r"^[A-Za-z0-9]{1,12}$")
+_MARKET = re.compile(r"^KRW-[A-Z0-9]{2,10}$")
 
 
 class StockSimError(Exception):
@@ -137,6 +139,19 @@ class StockSimClient:
         if not isinstance(stocks, list) or not all(isinstance(x, dict) for x in stocks):
             raise StockSimError("shares 응답 형식 오류")
         return stocks
+
+    async def crypto_history(
+        self, market: str, to: str | None = None
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        """코인 원화 일봉 한 페이지 (최대 200개, 오래된 것부터, 값은 문자열)와 더 과거 페이지의 to."""
+        if not _MARKET.match(market):
+            raise StockSimError(f"마켓 형식 오류: {market!r}")
+        data = await self._get(f"/crypto/{market}/history", {"to": to} if to else None)
+        candles = data.get("candles") if isinstance(data, dict) else None
+        nxt = data.get("nextTo") if isinstance(data, dict) else None
+        if not isinstance(candles, list) or not (nxt is None or isinstance(nxt, str)):
+            raise StockSimError("crypto history 응답 형식 오류")
+        return candles, nxt
 
     async def market(self) -> dict[str, Any]:
         data = await self._get("/market")

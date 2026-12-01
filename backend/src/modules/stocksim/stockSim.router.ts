@@ -3,6 +3,7 @@ import { z } from "zod";
 
 import { HttpError } from "../../lib/httpError.js";
 import { getAnalysis } from "./analysis.service.js";
+import { getCryptoHistory } from "./cryptoHistory.service.js";
 import { getInvestorHistory, getShortSellingHistory } from "./flowHistory.service.js";
 import { getIndexHistory, getStockHistory } from "./history.service.js";
 import { getIntradayFlows, getInvestorRankings, parseRankingInvestor } from "./investorFlow.service.js";
@@ -44,6 +45,11 @@ function parseTimeframe(raw: unknown): Timeframe {
 // 코스피·코스닥 상장 종목 전체 (하루 캐시) — 자동매매 스윙 검증의 종목군 수집용
 stockSimRouter.get("/stocksim/universe", async (_req, res) => {
   res.json(await marketData.listStocks());
+});
+
+// 코인 원화 일봉 과거 기록 한 페이지 (KRW-BTC·KRW-ETH, 업비트 공개 시세) — 자동매매 코인 시험 수집용. to=ISO 이전 최대 200개, nextTo 로 이어 받는다
+stockSimRouter.get("/stocksim/crypto/:market/history", async (req, res) => {
+  res.json(await getCryptoHistory(req.params.market, req.query.to));
 });
 
 // 발행주식수·시장 구분 여러 종목 (symbols=005930,000660 최대 200개, 하루 캐시) — 자동매매 근사 시가총액 수집용

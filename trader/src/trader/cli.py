@@ -15,6 +15,8 @@ trader swing trailing --commission-buy ... 과매도 진입 고정, 트레일링
 trader swing voltarget --commission-buy ... 코스피200 ETF 변동성 타깃팅 vs 단순 보유 (data/swing/voltarget-<시각>/)
 trader swing shares                     상장 보통주 발행주식수 수집 (data/shares.csv)
 trader swing tilt --commission-buy ...  코스피 시총 상위 200 저변동성 기울이기 vs 시총 가중 (data/swing/tilt-<시각>/)
+trader swing crypto-collect             KRW-BTC·KRW-ETH 원화 일봉 수집 (data/crypto/)
+trader swing crypto --commission-buy .. 코인 C1 추세·C2 모멘텀·C3 변동성 타깃 vs 단순 보유 (data/swing/crypto-<시각>/)
 
 운영 설정(수수료·한도 등)은 DB 에 있다 — halt/resume/status 는 trader.env 의 DB 접속 정보만으로 동작한다.
 """
@@ -579,6 +581,70 @@ def cmd_swing_tilt(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_swing_crypto_collect(args: argparse.Namespace) -> int:
+    import asyncio
+    from pathlib import Path
+
+    from trader.marketdata.stocksim_client import StockSimClient, StockSimError
+    from trader.swing.crypto import MARKETS, collect_crypto
+
+    base_url = args.base_url or load_env_values().get("stocksim_base_url") or "https://elfaka.kr"
+
+    async def go() -> list[tuple[str, int]]:
+        c = StockSimClient(base_url, timeout_s=30.0)
+        try:
+            return [(m, await collect_crypto(c, m, Path(args.out) / f"{m}.csv")) for m in MARKETS]
+        finally:
+            await c.close()
+
+    try:
+        for m, n in asyncio.run(go()):
+            print(f"{m}: 일봉 {n}개 → {Path(args.out) / f'{m}.csv'}")
+    except StockSimError as e:
+        print(f"수집 실패: {e}")
+        return 1
+    return 0
+
+
+def cmd_swing_crypto(args: argparse.Namespace) -> int:
+    from decimal import Decimal
+    from pathlib import Path
+
+    from trader.clock import SystemClock, kst_trade_date
+    from trader.ml.labels import LabelParams
+    from trader.swing.crypto import MARKETS, run_crypto, save
+    from trader.swing.daily import read_daily
+
+    p = LabelParams(
+        commission_buy=Decimal(args.commission_buy),
+        commission_sell=Decimal(args.commission_sell),
+        sell_tax=Decimal("0"),
+        slippage_bps=Decimal(args.slippage_bps),
+    )
+    paths = [Path(args.data) / f"{m}.csv" for m in MARKETS]
+    missing = [str(x) for x in paths if not x.exists()]
+    if missing:
+        print(f"일봉 파일이 없다: {', '.join(missing)} (trader swing crypto-collect)")
+        return 1
+    # 오늘 봉(09:00 KST 시작)은 아직 진행 중이다 — 기본은 어제 봉까지
+    end_before = None if args.include_today else int(kst_trade_date(SystemClock().now()).strftime("%Y%m%d"))
+    try:
+        r = run_crypto(
+            [read_daily(x, x.stem) for x in paths],
+            p,
+            slips=(float(args.slippage_bps), float(args.stress_slippage_bps)),
+            end_before=end_before,
+            progress=print,
+        )
+    except ValueError as e:
+        print(f"검증하지 않음: {e}")
+        return 1
+    d = save(Path(args.out), r)
+    print(f"보고서: {d}")
+    print((d / "report.md").read_text(encoding="utf-8"))
+    return 0
+
+
 def cmd_swing_trend(args: argparse.Namespace) -> int:
     from decimal import Decimal
     from pathlib import Path
@@ -846,6 +912,24 @@ def main(argv: list[str] | None = None) -> int:
     ti.add_argument("--stress-slippage-bps", default="20", help="합격 판단에 쓰는 슬리피지")
     ti.add_argument("--include-today", action="store_true", help="오늘 봉도 쓴다 (장 마감 뒤에 받았을 때만)")
     ti.add_argument("--out", default="data/swing")
+    cc = sw.add_parser(
+        "crypto-collect",
+        help="KRW-BTC·KRW-ETH 원화 일봉 수집 (백엔드 /api/stocksim/crypto, 업비트 공개 시세)",
+    )
+    cc.add_argument(
+        "--base-url", default="", help="백엔드 주소 (기본: .env stocksim_base_url 또는 https://elfaka.kr)"
+    )
+    cc.add_argument("--out", default="data/crypto")
+    cr = sw.add_parser(
+        "crypto", help="코인 시험 C1 추세·C2 시계열 모멘텀·C3 변동성 타깃 vs 단순 보유 (규칙·기준 고정)"
+    )
+    cr.add_argument("--data", default="data/crypto", help="trader swing crypto-collect 결과 디렉터리")
+    cr.add_argument("--commission-buy", required=True, help="매수 수수료율 (예: 업비트 원화 0.0005)")
+    cr.add_argument("--commission-sell", required=True, help="매도 수수료율")
+    cr.add_argument("--slippage-bps", required=True, help="슬리피지 (편도 bp)")
+    cr.add_argument("--stress-slippage-bps", default="20", help="합격 판단에 쓰는 슬리피지")
+    cr.add_argument("--include-today", action="store_true", help="오늘 봉도 쓴다 (진행 중인 봉)")
+    cr.add_argument("--out", default="data/swing")
     args = p.parse_args(argv)
 
     if args.cmd in ("swing", "ml") and isinstance(sys.stdout, io.TextIOWrapper):
@@ -869,6 +953,10 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_swing_shares(args)
         if args.swing_cmd == "tilt":
             return cmd_swing_tilt(args)
+        if args.swing_cmd == "crypto-collect":
+            return cmd_swing_crypto_collect(args)
+        if args.swing_cmd == "crypto":
+            return cmd_swing_crypto(args)
         return cmd_swing_backtest(args)
     if args.cmd == "ml":
         setup_logging("INFO", json_output=False, secrets=[])
