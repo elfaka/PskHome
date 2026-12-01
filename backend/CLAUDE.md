@@ -148,6 +148,7 @@ Google Cloud Console 의 "승인된 리디렉션 URI" 와 묶여 있어서 마�
 | `market.service.ts` | 코스피·코스닥 지수(토스 시장 지표 API), 시장 투자자별 매매대금, 자체 계산 공포·탐욕 지수 |
 | `stockSim.service.ts` | 가상 매매 규칙 (시장가, 체결가=서버가 조회한 현재가) |
 | `history.service.ts` | 1분봉·일봉(`interval=1m|1d`, 기본 1m) 과거 기록 한 페이지(`before`, 최대 200개, 값은 문자열) — 자동매매 학습·스윙 검증 데이터 수집용. 종목은 `historyThrottle`, 지수는 `marketThrottle`, 과거 페이지 1시간 캐시 |
+| `marketData.service.ts` `getShares` | `GET /api/stocksim/shares?symbols=` 발행주식수·시장 구분 최대 200종목(토스 종목 정보 한 번, 묶음별 하루 캐시) — 자동매매 3a 근사 시가총액 수집용 (`trader swing shares`) |
 | `flowHistory.service.ts` | 투자자 동향·공매도 일별 과거 기록 한 페이지(`/stocks/:symbol/investors/history`·`/short-selling/history`, `until=YYYY-MM-DD`, 최대 100일, 오래된 것부터, 값은 문자열) — 팩터 검증 수집용. 매매동향 한도를 화면·장중 수집과 나눠 쓰므로 `flowHistoryThrottle`(300ms). 최신 페이지만 60초 캐시, 과거 페이지는 남기지 않는다(`TtlCache` 는 만료 항목을 지우지 않는다) |
 
 - 추천은 교육용 신호다. 응답의 `disclaimer` 를 화면에 항상 보여준다.
@@ -186,7 +187,7 @@ Google Cloud Console 의 "승인된 리디렉션 URI" 와 묶여 있어서 마�
 - trader 로그인은 `session.trader` 에만 있다. Google 로그인으로는 `/api/trader/**` 를 통과할 수 없다
 - 매매 엔진은 Python(`../trader/`)이다. 엔진은 이 백엔드의 **stocksim 공개 GET 엔드포인트로 실시세를 읽는다**
   (`/api/stocksim/trades/:symbol`, `/orderbook/:symbol`, `/stocks/:symbol/investors/intraday`, `/stocks/:symbol/overview`, `/market`,
-  `/rankings/investors`, `/chart/:symbol`, 학습 데이터 수집용 `/history/:symbol`·`/market/:symbol/history`, 스윙 검증 종목군 `/universe`).
+  `/rankings/investors`, `/chart/:symbol`, 학습 데이터 수집용 `/history/:symbol`·`/market/:symbol/history`, 스윙 검증 종목군 `/universe`, 3a 발행주식수 `/shares`).
   **이 응답 형태(필드 이름·시각의 오프셋 포함 ISO 형식)를 바꾸면 엔진이 깨진다** — `trader/src/trader/marketdata/` 와 그 테스트를 함께 고친다.
   엔진은 토스 키를 갖지 않으므로 토스 호출 한도는 이 백엔드의 캐시가 함께 지킨다. stocksim 주문 API 는 엔진이 쓰지 않는다.
 - **2단계 인증 (TOTP, `totp.ts`)**: RFC 6238 (SHA1·6자리·30초, ±1스텝, 같은 스텝 재사용 금지). 라이브러리 없이 node:crypto 로 구현.

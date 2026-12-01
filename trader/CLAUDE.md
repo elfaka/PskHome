@@ -42,6 +42,7 @@ trader/
 │   │   ├── portfolio.py   #   계좌 시뮬레이션 (trader swing portfolio): 시작 자금·동시 보유 한도·RSI 낮은 순, 날짜순 매매·종가 평가
 │   │   ├── breadth.py     #   시장 폭 검증 (trader swing breadth): 거래대금 상위 N 중 RSI<30 비율 ≥ 기준 → 지수 매수 H일, 아무 날·무작위 비교
 │   │   ├── trend.py       #   지수 추세 전략 (trader swing trend): 069500 월말 종가 > 200일선이면 보유, 아니면 현금 vs 단순 보유
+│   │   ├── tilt.py        #   3a 대형주 저변동성 기울이기 (trader swing tilt): 코스피 근사 시총 상위 200, 시총 비중 × (1 + 0.5 × 저변동성 순위), 발행주식수는 trader swing shares
 │   │   ├── voltarget.py   #   3b 변동성 타깃팅 (trader swing voltarget): 069500 비중 = clip(1년 평균 σ20 / 최근 σ20, 50~100%), 주 1회·10%p 띠
 │   │   ├── trailing.py    #   트레일링 익절 검증 (trader swing trailing): 과매도 진입 고정, B0(손절 2·목표 4 ATR) vs 최고 수익률·5일선 트레일링 3종
 │   │   └── factors.py     #   F-1 가격 팩터 (trader swing factors): 모멘텀 12-1·단기 반전·저변동성·52주 신고가, 월별 5분위·NW t·IC·비용 차감

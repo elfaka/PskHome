@@ -32,6 +32,7 @@ ALLOWED_PATHS = (
     "/history/{symbol}",  # 학습·검증용 1분봉·일봉 과거 기록 (trader ml collect)
     "/market/{symbol}/history",  # 같은 용도의 지수(코스피·코스닥) 1분봉·일봉
     "/universe",  # 상장 종목 목록 — 스윙 검증 종목군 수집 (trader ml collect --universe common)
+    "/shares",  # 발행주식수 (최대 200종목) — 3a 근사 시가총액 (trader swing shares)
 )
 HISTORY_INTERVALS = ("1m", "1d")
 
@@ -125,6 +126,16 @@ class StockSimClient:
         stocks = data.get("stocks") if isinstance(data, dict) else None
         if not isinstance(stocks, list) or not all(isinstance(s, dict) for s in stocks):
             raise StockSimError("universe 응답 형식 오류")
+        return stocks
+
+    async def shares(self, symbols: list[str]) -> list[dict[str, Any]]:
+        """발행주식수 [{symbol, name, market, securityType, status, sharesOutstanding(문자열)}] — 최대 200종목."""
+        if not symbols or len(symbols) > 200 or not all(_SYMBOL.match(x) for x in symbols):
+            raise StockSimError("shares 종목 목록 오류 (1~200개, 영숫자)")
+        data = await self._get("/shares", {"symbols": ",".join(symbols)})
+        stocks = data.get("stocks") if isinstance(data, dict) else None
+        if not isinstance(stocks, list) or not all(isinstance(x, dict) for x in stocks):
+            raise StockSimError("shares 응답 형식 오류")
         return stocks
 
     async def market(self) -> dict[str, Any]:

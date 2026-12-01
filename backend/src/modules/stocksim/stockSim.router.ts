@@ -46,6 +46,12 @@ stockSimRouter.get("/stocksim/universe", async (_req, res) => {
   res.json(await marketData.listStocks());
 });
 
+// 발행주식수·시장 구분 여러 종목 (symbols=005930,000660 최대 200개, 하루 캐시) — 자동매매 근사 시가총액 수집용
+stockSimRouter.get("/stocksim/shares", async (req, res) => {
+  const raw = typeof req.query.symbols === "string" ? req.query.symbols : "";
+  res.json(await marketData.getShares(raw.split(",")));
+});
+
 stockSimRouter.get("/stocksim/search", async (req, res) => {
   const q = typeof req.query.q === "string" ? req.query.q : "";
   res.json(await marketData.searchStocks(q));
