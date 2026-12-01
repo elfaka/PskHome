@@ -12,6 +12,7 @@ trader swing breadth --commission-buy ... 시장 폭(과매도 종목 비율) �
 trader swing trend --commission-buy ... 코스피200 ETF 월말 200일선 추세 전략 vs 단순 보유 (data/swing/trend-<시각>/)
 trader swing factors --commission-buy ... 가격 팩터 4개 월별 5분위 검증 (data/swing/factors-<시각>/)
 trader swing trailing --commission-buy ... 과매도 진입 고정, 트레일링 익절 vs ATR 손절·목표 (data/swing/trailing-<시각>/)
+trader swing voltarget --commission-buy ... 코스피200 ETF 변동성 타깃팅 vs 단순 보유 (data/swing/voltarget-<시각>/)
 
 운영 설정(수수료·한도 등)은 DB 에 있다 — halt/resume/status 는 trader.env 의 DB 접속 정보만으로 동작한다.
 """
@@ -469,6 +470,43 @@ def cmd_swing_trailing(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_swing_voltarget(args: argparse.Namespace) -> int:
+    from decimal import Decimal
+    from pathlib import Path
+
+    from trader.clock import SystemClock, kst_trade_date
+    from trader.ml.labels import LabelParams
+    from trader.swing.daily import read_daily
+    from trader.swing.voltarget import run_voltarget, save
+
+    p = LabelParams(
+        commission_buy=Decimal(args.commission_buy),
+        commission_sell=Decimal(args.commission_sell),
+        sell_tax=Decimal(args.sell_tax),
+        slippage_bps=Decimal(args.slippage_bps),
+    )
+    path = Path(args.data_file)
+    if not path.exists():
+        print(f"일봉 파일이 없다: {path} (trader ml collect --interval 1d --symbols 069500 --out data/etf)")
+        return 1
+    end_before = None if args.include_today else int(kst_trade_date(SystemClock().now()).strftime("%Y%m%d"))
+    try:
+        r = run_voltarget(
+            read_daily(path, path.stem),
+            p,
+            slips=(float(args.slippage_bps), float(args.stress_slippage_bps)),
+            end_before=end_before,
+            progress=print,
+        )
+    except ValueError as e:
+        print(f"검증하지 않음: {e}")
+        return 1
+    d = save(Path(args.out), r)
+    print(f"보고서: {d}")
+    print((d / "report.md").read_text(encoding="utf-8"))
+    return 0
+
+
 def cmd_swing_trend(args: argparse.Namespace) -> int:
     from decimal import Decimal
     from pathlib import Path
@@ -707,6 +745,17 @@ def main(argv: list[str] | None = None) -> int:
     tl.add_argument("--stress-slippage-bps", default="20", help="합격 판단에 쓰는 슬리피지")
     tl.add_argument("--include-today", action="store_true", help="오늘 봉도 쓴다 (장 마감 뒤에 받았을 때만)")
     tl.add_argument("--out", default="data/swing")
+    vt = sw.add_parser(
+        "voltarget", help="3b 코스피200 ETF 변동성 타깃팅 50~100% vs 단순 보유·고정 혼합 (규칙·기준 고정)"
+    )
+    vt.add_argument("--data-file", default="data/etf/stocks/069500.csv", help="ETF 일봉 CSV")
+    vt.add_argument("--commission-buy", required=True, help="매수 수수료율 (예: 0.00015)")
+    vt.add_argument("--commission-sell", required=True, help="매도 수수료율")
+    vt.add_argument("--sell-tax", required=True, help="매도 거래세율 (주식형 ETF 는 0)")
+    vt.add_argument("--slippage-bps", required=True, help="슬리피지 (편도 bp)")
+    vt.add_argument("--stress-slippage-bps", default="20", help="합격 판단에 쓰는 슬리피지")
+    vt.add_argument("--include-today", action="store_true", help="오늘 봉도 쓴다 (장 마감 뒤에 받았을 때만)")
+    vt.add_argument("--out", default="data/swing")
     args = p.parse_args(argv)
 
     if args.cmd in ("swing", "ml") and isinstance(sys.stdout, io.TextIOWrapper):
@@ -724,6 +773,8 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_swing_factors(args)
         if args.swing_cmd == "trailing":
             return cmd_swing_trailing(args)
+        if args.swing_cmd == "voltarget":
+            return cmd_swing_voltarget(args)
         return cmd_swing_backtest(args)
     if args.cmd == "ml":
         setup_logging("INFO", json_output=False, secrets=[])
