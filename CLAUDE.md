@@ -4,6 +4,7 @@
 
 > 각 서브 모듈의 상세 가이드: [`backend/CLAUDE.md`](backend/CLAUDE.md), [`frontend/CLAUDE.md`](frontend/CLAUDE.md), [`trader/CLAUDE.md`](trader/CLAUDE.md)
 > 프로젝트 전체 개요: [`docs/skill.md`](docs/skill.md)
+> **자동매매(코인 전환) 이어서 하기: [`docs/crypto-handoff.md`](docs/crypto-handoff.md) 를 먼저 읽는다** (진행 상황·사용자 결정·다음 단계)
 
 ## 에이전트 워크플로우 프로토콜
 

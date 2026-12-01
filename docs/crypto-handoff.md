@@ -1,0 +1,124 @@
+# 코인 자동매매 전환 — 진행 상황 인계 (2026-12-01 기준)
+
+다른 계정·새 세션에서 이 파일 하나로 이어서 진행할 수 있게 정리했다. Claude 의 개인 메모리는 계정 사이에 옮겨지지 않으므로 **결정·진행 상황의 원본은 이 파일과 [`crypto-transition-plan.md`](crypto-transition-plan.md)** 다.
+새 세션은 먼저 이 파일 → `crypto-transition-plan.md` → 루트 `CLAUDE.md` → `trader/CLAUDE.md` → `backend/CLAUDE.md` 순서로 읽는다.
+
+## 1. 한 줄 요약
+
+주식(토스·KRX) 자동매매를 **업비트 원화 코인 자동매매**로 바꾸는 중이다. 안전 장치는 재사용하고 시장 부분을 새로 만든다.
+P0(정리)·P1(시장 규칙)·P2(업비트 실시세)까지 끝났고, **다음은 P3(전략: C2 시계열 모멘텀)** 이다. 아직 **가상매매만** 하며 실주문 코드는 없다.
+
+## 2. 사용자 (작업 방식)
+
+- **모든 답변·보고·질문은 한글로.** 영어로 답하면 반복해서 지적받았다.
+- 확인 질문은 선택지 창(AskUserQuestion) 대신 **채팅 텍스트**로.
+- 오래 걸리는 작업은 끝나면 알려 준다.
+- 루트 `CLAUDE.md` 의 순서를 지킨다: 계획 제시 → **승인 뒤 구현** → `.harness/context.md` 작성 → 구현 → 테스트·lint·빌드 → 커밋 → context.md 비우기.
+- 검증(백테스트)은 **결과를 보기 전에 규칙·합격 기준을 고정**한다. 사용자가 이 방식을 신뢰한다.
+- 결정은 사용자가 한다. 근거가 약하면 그대로 말한다 (좋은 결과도 통계적 한계를 함께 적는다).
+
+## 3. 사용자가 정한 것 (다시 묻지 않는다)
+
+| 날짜 | 결정 |
+|---|---|
+| 2026-12-01 | **주식 → 코인 전환.** 주식 관련 내용은 백업 후 정리 |
+| 2026-12-01 | **안전 장치는 재사용, 시장 부분은 새로** (위험 관리 승인·주문 게이트웨이·중복 방지·킬스위치·DB 선기록·복구·인스턴스 락·PaperBroker 틀·로그인/2단계 인증) |
+| 2026-12-01 | 백업 방식: git 보관 브랜치·태그 + 로컬 데이터 폴더 이동 (완료, 4장) |
+| 2026-12-01 | P0 → P1 → P2 순서로 진행 승인 (각각 "P0부터 시작", "P1 진행", "P2 진행") |
+| 기본값 (사용자가 따로 말하지 않음) | 거래소 **업비트 원화**, 대상 **KRW-BTC·KRW-ETH**, 지금 운영 중인 주식 엔진은 코인 엔진 준비까지 그대로 둠 |
+| 이전부터 | 1단계는 가상매매만. 실주문 코드는 사용자 승인 전까지 쓰지 않는다. AI 는 점수만, 주문 여부·금액은 규칙 코드 |
+
+### 아직 사용자 결정을 기다리는 것 (P3 전에 물어야 한다)
+
+1. **안전 규칙 15번 변경** — 지금 위험 관리는 "ATR 로 손절·목표를 정하고 비용 차감 손익비가 기준 미만이면 매수 금지" 다.
+   C2(주 1회 보유/현금) 는 손절·목표가 없는 전략이라 이 규칙으로는 사지 못한다.
+   제안: **목표 비중 전략 경로**를 따로 둔다 — 손익비 검사 대신 종목별·전체 최대 비중, 하루 손실 한도, 킬스위치, 오래된 시세·DB 장애 금지를 그대로 거친다. 손절은 검증한 대로 두지 않는다 (C2 는 최대 낙폭 −50~−60% 를 감수하는 전략임을 화면에 표시).
+   **안전 규칙 변경이라 사용자 승인 없이 하지 않는다.**
+2. 자금 나누기: BTC·ETH 각 50% 칸 (제안)
+3. 공개 `/stocksim` 페이지(사이트의 주식 정보·모의투자 화면, 자동매매와 별개) 유지 여부 — 기본: 유지
+4. 운영 DB: 새 DB `trader_crypto` 로 분리 (주식 DB `trader` 는 그대로 보존) — 기본: 새 DB
+
+## 4. 백업 (주식 시절)
+
+| 대상 | 위치 |
+|---|---|
+| 코드·문서 | 원격 브랜치 `archive/stock-trader` + 태그 `stock-trader-final-20261201` (커밋 bf439d5) |
+| 로컬 데이터 (1분봉·일봉·ETF·ML 모델·검증 보고서, 1.7GB) | 개발 PC `trader/data-archive-stock/` (git 밖 — 다른 PC 에는 없다) |
+| 운영 DB `trader` | 건드리지 않음 |
+
+주식 시절 검증 결과 요약은 `trader/CLAUDE.md` 의 "주식 시절 요약", 자세한 기록은 보관 브랜치의 같은 파일.
+
+## 5. 근거 — 코인 시험 K-0 (`trader research crypto`)
+
+업비트 KRW-BTC·ETH 일봉 2018-10~2026-11, 수수료 0.05%·슬리피지 20bp, 주 1회(일요일 봉 종가 판단 → 월요일 09:00 시가).
+
+| 규칙 | 결과 |
+|---|---|
+| **C2 시계열 모멘텀** (28일 수익률 > 0 이면 보유, 아니면 현금) | **BTC·ETH 둘 다 통과.** BTC 샤프 1.28 vs 단순 보유 0.82·최대 낙폭 −51% vs −74%, ETH 1.24 vs 0.75·−60% vs −77%. 뒤 기간(2022-04~)도 우위. 부트스트랩 샤프 개선 확률 BTC 93%·ETH 96% |
+| C1 200일선 추세 | ETH 에서 실패 |
+| C3 변동성 타깃 50~100% | 낙폭 기준 실패 |
+
+→ **첫 주문 전략은 C2, C1·C3 는 그림자(기록만).** 단, 8년(사이클 2~3번)뿐이라 가상매매 그림자 기록이 필요하다.
+다시 돌리기: `cd trader && uv run trader research crypto-collect && uv run trader research crypto --commission-buy 0.0005 --commission-sell 0.0005 --slippage-bps 10`
+
+## 6. 끝난 단계 (커밋)
+
+| 단계 | 커밋 | 내용 |
+|---|---|---|
+| 백업·K-0 | 0e2cdd7 | 주식 데이터 보관 폴더, K-0 결과 기록 |
+| **P0 정리** | 924652d | 주식 전용 코드 삭제 (ML·스윙 검증·종목 자동 선정·시장 폭·수급/VIX 맥락·장중 점수 전략·토스 피드, 백엔드 연구용 주식 조회). 코인 시험 → `trader/src/trader/research/`. 네트워크 모듈 → `marketdata/backend_client.py` (GET 만). 백엔드 `modules/crypto` 신설. `ma_cross` 는 엔진 통합 확인용으로 P3 까지 남김 |
+| **P1 시장 규칙** | 7910add | `trader/src/trader/market.py` — 하루 경계 KST 09:00, 업비트 호가 단위 표, 최소 주문 5,000원, 수량 소수 8자리, 마켓 코드 KRW-XXX. 24시간(장 시간·진입 마감·장마감 청산 제거), 상·하한가 제거, DB 마이그레이션 0003 (수량 `DECIMAL(28,8)`). 운영 설정(TUNABLE)에서 entry_cutoff·eod_exit·universe_* 제거 |
+| **P2 업비트 실시세** | 25fdbc9 | 백엔드 `GET /api/crypto/:market/{trades,orderbook,candles,history}` (업비트 공개 시세, 키 없음, 공용 호출 간격 120ms, 1초 캐시). 엔진 `feed=upbit` (`marketdata/upbit_feed.py`, 2초 폴링, 체결 번호로 중복 제거), 기동 때 백엔드 1분봉으로 지표 미리 채우기 |
+| CI 수정 | 41c0463, 51be455 | 합성 시세 한 틱을 가격의 0.1% 로 (1,000원이면 ATR 이 비용보다 작아 모든 매수가 막혔다), 수량 컬럼 기대값 28,8, 화면 설정 우선 테스트 허용 폭 |
+| CI 진단 | c590213 | 테스트가 실패하면 실패한 테스트 이름·메시지를 GitHub 주석으로 남긴다 (작업 로그는 로그인해야 보이지만 주석은 공개 API `repos/elfaka/PskHome/check-runs/<id>/annotations` 로 읽힌다) |
+| 체결 번호 | a957c94 | 업비트 체결 번호(17자리)를 문자열로 — JS 숫자로 읽으면 `…0001` 이 `…0000` 이 되어 체결이 누락될 수 있었다. **운영 배포 확인함** |
+
+확인된 것: 운영 백엔드 실시세로 엔진 피드를 20초 돌려 BTC 12건·ETH 30건 시세가 호가와 함께 들어왔다.
+
+## 7. 지금 상태 (2026-12-01 15:50 KST 무렵)
+
+- `main` = `feat/trader` = **51be455** (push 완료). 백엔드는 main push 때 자동 배포된다 (최신 반영됨).
+- **Trader Engine CI (51be455) 결과 확인 필요** (이 문서를 쓸 때 테스트 실행 중). 직전 실패(41c0463)는 `test_db_settings_win_over_env_and_apply_live` 하나(매수 금액 501,861원 > 허용 501,000원)였고 51be455 에서 허용 폭을 49만~51만으로 넓혔다.
+  확인: GitHub Actions "Trader Engine" 또는 `curl https://api.github.com/repos/elfaka/PskHome/commits/<sha>/check-runs` → 실패면 `.../check-runs/<id>/annotations` 에 실패한 테스트 이름·메시지가 있다.
+  이 문서 커밋은 `trader/**` 를 바꾸지 않아 Trader Engine CI 를 새로 돌리지 않는다.
+- **운영 엔진 서버는 아직 예전 주식 이미지로 가상매매 중이다. P5 전까지 엔진 배포(Trader Engine workflow_dispatch `deploy`)를 하지 않는다** — 새 엔진은 서버 설정 `TRADER_FEED=stocksim` 을 받지 않아 기동하지 않는다.
+- **`/trader` 화면에서 설정을 바꾸지 않는다 (P4 전까지)** — 백엔드·화면은 아직 엔진에서 뺀 설정 키(entry_cutoff·eod_exit·universe_*)를 보내서 엔진이 거부한다.
+- 로컬(개발 PC): Docker 가 응답하지 않아 MySQL 통합 테스트(`tests/*_mysql.py`)를 못 돌린다 → **CI 가 MySQL 테스트를 돌린다.** 로컬에서는 `pytest -q $(ls tests/test_*.py | grep -v _mysql)` + ruff + mypy.
+
+## 8. 다음 할 일
+
+### P3 전략 (3장의 결정 1·2 를 먼저 받는다)
+- C2 주문 전략: 거래일 경계(09:00 KST) 뒤 주 1회(일요일 봉 종가 기준 → 월요일 09:00 이후 첫 시세) 목표 비중 0%/100% 를 코인별 자금 칸(50%)에 맞춘다
+- C1·C3 그림자 전략 (기록만). `ma_cross` 정리
+- 목표 비중 매매 경로 (결정 1 승인 시): 위험 관리에 "리밸런싱" 판단 — 손익비 검사 대신 비중 한도·하루 손실·킬스위치·시세 신선도·DB 장애
+- 일봉 판단 데이터: 엔진이 1분봉에서 일봉을 만들거나 백엔드 `/api/crypto/:market/history` 일봉을 쓴다 (시세 신선도·누락 처리 포함)
+- 테스트: 주간 리밸런싱 시점, 킬스위치, 재시작 복구(같은 주에 두 번 사지 않기 — client_order_id 를 주 단위로)
+
+### P4 화면 (백엔드 `modules/trader` + 프론트 `/trader`)
+- 장 구간(`marketPhase` 09:00~15:30)·시세 끊김 경고 시간대 → 24시간
+- "N주" 문구·수량 표시(0.0012 가 "0" 으로 보임 — `formatDec` 소수 자리) → 소수 8자리
+- 종목 코드 검사(`KRW-BTC` 를 400 으로 거부하는 정규식: traderCharts·traderControl·프론트 settingsMeta)
+- 설정 검증 `TUNABLE_RULES`·프론트 `settingsMeta.ts` 에서 entry_cutoff·eod_exit·universe_* 제거 (엔진 `control.TUNABLE` 과 같아야 한다)
+- "오늘" = 자정 → KST 09:00 경계, 시간대 막대 24시간, 주식 활동 로그 문구(시장 폭·종목 선정) 정리
+
+### P5 운영 전환 (사용자가 실행하는 부분이 있다)
+- 새 DB `trader_crypto`·최소 권한 계정 SQL 작성 (`trader/db/` — **실행은 사용자**)
+- `server/trader.env.example` 코인용 (`TRADER_FEED=upbit`, `TRADER_PACE=realtime`, `TRADER_SYMBOLS=KRW-BTC,KRW-ETH`, `TRADER_BACKEND_BASE_URL=http://pskhome-be-1:8080`, 수수료 0.0005, 세율 0)
+- `server/docker-compose-trader.yaml` 의 `TRADER_FEED: stocksim`·`TRADER_STOCKSIM_BASE_URL` 정리
+- 주식 엔진 정지·코인 엔진 배포는 **사용자**가 한다 (GitHub Actions "Trader Engine" workflow_dispatch `deploy`)
+- 백엔드 `TRADER_DATABASE_URL` 을 새 DB 로 (사용자)
+
+### 이후
+- 가상매매 몇 주 → 실계좌 조건 (`trader/CLAUDE.md` "이후 단계"). 업비트 API 키는 사용자가 **출금 권한 없이**·허용 IP 지정으로 발급
+- LLM 공시/뉴스 점수 시험은 주식 시절 계획이었다 — 코인용으로 다시 정할지 사용자에게 묻는다 (Anthropic API 키가 이 PC 에 없었다)
+
+## 9. 작업할 때 알아 둘 것
+
+- **push 하면 백엔드·프론트는 자동 배포**된다 (`main` 의 backend/**·frontend/** 변경). 주식 엔진이 돌던 시절에는 장중 push 를 피했다 — 코인 엔진이 운영에 올라간 뒤에는 24시간이라 백엔드 재배포 순간 시세가 잠깐 끊긴다는 점만 알린다.
+- push 는 `git push origin feat/trader:main feat/trader` (두 브랜치를 같이).
+- 엔진 패키지의 네트워크는 `marketdata/backend_client.py` 하나, GET 만 (`tests/test_no_bypass.py` 가 막는다). 거래소에 직접 연결하지 않는다.
+- 업비트 호출 한도는 운영 서버 공인 IP 기준 — 백엔드 `modules/crypto/throttle.ts` 간격과 캐시를 지킨다. 429 는 `[upbit] 429 rate limited: <경로>` 로그.
+- 업비트 호가 단위 표(`market.TICKS`)는 착수 시점 공개 정보다 — **실계좌 전에 공식 문서로 다시 확인**.
+- 합성 시세(`feed=synthetic`) 한 틱은 가격의 0.1% (기본 100,000원) — 작으면 ATR 이 비용보다 작아 매수가 전부 막힌다.
+- Windows 개발 PC: 콘솔이 cp949 라 한글 출력 시 `PYTHONIOENCODING=utf-8`, 일부 파일은 CRLF. 엔진은 `uv` 로 (`uv run ...`).
+- 검증 데이터 `trader/data/crypto/` 는 git 밖 — 새 PC 에서는 `uv run trader research crypto-collect` 로 다시 받는다 (운영 백엔드 경유, 키 불필요).

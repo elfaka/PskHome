@@ -1,6 +1,7 @@
 # 코인 자동매매 전환 계획 (K-1 설계, 2026-12-01)
 
 주식(토스·KRX) 자동매매를 업비트 원화 코인 자동매매로 바꾼다. **안전 장치는 재사용하고 시장 부분은 새로 만든다** (사용자 결정 2026-12-01).
+진행 상황·인계: [`crypto-handoff.md`](crypto-handoff.md) (새 세션은 그 파일부터).
 주식 시절은 보관했다: git 브랜치 `archive/stock-trader`·태그 `stock-trader-final-20261201`, 로컬 데이터 `trader/data-archive-stock/`, 운영 DB `trader`(건드리지 않음).
 
 ## 0. 근거 (K-0, 미리 정한 기준)
