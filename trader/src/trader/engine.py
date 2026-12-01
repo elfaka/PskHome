@@ -161,7 +161,7 @@ class Engine:
         self.recovery: RecoveryReport | None = None
         self.stats = {
             "quotes": 0,
-            "pre_open_skipped": 0,
+            "off_session_skipped": 0,
             "bars": 0,
             "decisions": 0,
             "orders_sent": 0,
@@ -335,10 +335,12 @@ class Engine:
     async def _on_quote(self, q: Quote) -> None:
         if isinstance(self.clock, SimClock):
             self.clock.advance_to(q.ts)
-        if to_kst(q.ts).time() < self.cfg.session_open:
-            # 장 시작 전 체결 — 토스 시세에는 NXT 프리마켓(08:00~08:50) 체결이 섞여 온다.
-            # 봉으로 만들면 09:00 첫 봉과 사이가 비어 "봉 누락"으로 잡히고, 오늘 VWAP 에도 섞인다.
-            self.stats["pre_open_skipped"] += 1
+        if not self._in_session(q.ts):
+            # 정규장 밖 체결은 봉·지표·현재가에 넣지 않는다.
+            # - 장 전: 토스 시세에 NXT 프리마켓(08:00~08:50) 체결이 섞여 온다 → 오늘 VWAP 에 섞인다.
+            # - 장 후: 15:20~15:30 종가 단일가 뒤 종가 체결이 15:30~15:33 에 찍힌다. 그 체결로 만든 봉은
+            #   다음 날 09:00 첫 체결이 와서야 완성되고, 15:19 봉과 사이가 비어 장 시작마다 "봉 누락 10~12개" 로 잡혔다.
+            self.stats["off_session_skipped"] += 1
             return
         self.stats["quotes"] += 1
 
@@ -407,6 +409,12 @@ class Engine:
         bar, sym = upd.bar, upd.bar.symbol
         self.stats["bars"] += 1
         self._record_bar(upd)
+
+        if kst_trade_date(bar.start_ts) != kst_trade_date(self.clock.now()):
+            # 전날 마지막 봉 — 봉은 다음 체결이 와야 완성되므로 다음 날 첫 체결 때 여기로 온다.
+            # 지표·전략 상태만 이어 붙이고, 지난 봉으로 판단·주문하지 않는다.
+            self._feed_history(sym, [bar])
+            return
 
         book = self.indicators[sym]
         if upd.missing_before >= self.cfg.max_missing_bars:
