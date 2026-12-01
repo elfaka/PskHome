@@ -88,7 +88,7 @@ P0(정리)·P1(시장 규칙)·P2(업비트 실시세)·P3(전략: C2 주간 목
 - **`/trader` 운영 화면에서 설정을 바꾸지 않는다 (P5 전까지)** — 운영 백엔드·화면은 main(P3 까지)이라 예전 설정 키를 보내고, 운영 엔진은 주식 엔진이다.
 - **push 는 `git push origin feat/trader` 만** (P4 부터). main 반영(`feat/trader:main`)은 P5 에서 엔진 배포와 같이 한다 — main 에 넣으면 백엔드·프론트가 바로 배포된다.
   Trader Engine CI 는 main push·PR 에서만 돈다 (feat/trader push 로는 안 돈다). 백엔드·프론트 테스트는 로컬에서 다 돈다.
-- **P3 커밋(e8955b0) 의 Trader Engine CI 결과 확인 필요** — 확인하려던 중 GitHub 비로그인 API 한도(시간당 60회)에 걸렸다. 새 MySQL 테스트 `tests/test_weekly_mysql.py` 가 처음 도는 커밋이다.
+- P3 커밋(e8955b0) Trader Engine CI **통과** (test·build, 새 MySQL 테스트 `tests/test_weekly_mysql.py` 포함). GitHub 비로그인 API 는 시간당 60회 한도라 CI 를 촘촘히 조회하지 않는다.
 - 로컬(개발 PC): Docker 가 응답하지 않아 MySQL 통합 테스트(`tests/*_mysql.py`)를 못 돌린다 → **CI 가 MySQL 테스트를 돌린다.** 로컬에서는 `pytest -q $(ls tests/test_*.py | grep -v _mysql)` + ruff + mypy.
 
 ## 8. 다음 할 일
