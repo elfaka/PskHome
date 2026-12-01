@@ -1,16 +1,15 @@
 """신호 성과 평가 — 신호 이후 실제 가격 흐름을 기록해 신호가 쓸모 있었는지 사후에 본다.
 
-horizon: 5분·15분·30분 뒤, 그리고 그날 장 마감(session_close).
+horizon: 5분·15분·30분·60분 뒤 (24시간 시장이라 장 마감 기준은 없다).
 direction: BUY=+1 (오르면 좋음), SELL/EXIT=-1 (내리면 좋음 — 판 뒤에 떨어졌으면 잘 판 것).
 """
 
 from __future__ import annotations
 
-from datetime import datetime, time, timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-from trader.clock import KST, to_kst
 from trader.domain import Bar
 
 PCT = Decimal("0.000001")
@@ -18,15 +17,12 @@ HORIZONS: tuple[tuple[str, timedelta], ...] = (
     ("5m", timedelta(minutes=5)),
     ("15m", timedelta(minutes=15)),
     ("30m", timedelta(minutes=30)),
+    ("60m", timedelta(minutes=60)),
 )
 
 
-def horizons_for(signal_ts: datetime, session_close: time) -> list[tuple[str, datetime]]:
-    out = [(name, signal_ts + d) for name, d in HORIZONS]
-    close = datetime.combine(to_kst(signal_ts).date(), session_close, KST)
-    if close > signal_ts:
-        out.append(("close", close))
-    return out
+def horizons_for(signal_ts: datetime) -> list[tuple[str, datetime]]:
+    return [(name, signal_ts + d) for name, d in HORIZONS]
 
 
 def direction_of(action: str) -> int:

@@ -15,7 +15,7 @@
   SETTINGS_REJECTED 위험 이벤트를 남긴다. 기동 때 최신 값이 검증에 실패하면 직전 값(previous)으로 뜬다.
 - DB 에도 trader.env 에도 운영 설정이 없으면 기동하지 않는다 (수수료·세율 기본값을 코드에 두지 않는다).
 - 스위치를 읽지 못하면 마지막으로 읽은 값을 유지한다 (DB 장애 중엔 어차피 신규 주문이 막힌다).
-- 꺼진 전략은 신규 매수만 하지 않는다. 매도·청산 신호와 규칙 청산(손절·목표가·장마감)은 그대로다.
+- 꺼진 전략은 신규 매수만 하지 않는다. 매도·청산 신호와 규칙 청산(손절·목표가)은 그대로다.
 """
 
 from __future__ import annotations
@@ -61,17 +61,10 @@ TUNABLE: tuple[str, ...] = (
     "risk_atr_take_mult",
     "risk_min_risk_reward",
     "risk_max_spread_bps",
-    "entry_cutoff",
-    "eod_exit",
-    "universe_mode",
-    "universe_max_symbols",
-    "universe_pinned",
     "risk_max_open_positions",
 )
 # 값이 null(빈 값)이면 "끔·없음"인 설정
-NULLABLE: frozenset[str] = frozenset(
-    {"entry_cutoff", "eod_exit", "universe_pinned", "risk_max_open_positions"}
-)
+NULLABLE: frozenset[str] = frozenset({"risk_max_open_positions"})
 
 
 class SettingsUnavailableError(Exception):
@@ -339,7 +332,7 @@ def _reason(e: Exception) -> str:
 
 
 def static_info(s: Settings) -> dict[str, Any]:
-    """화면에 보여줄, trader.env 에서만 바꾸는 설정 (진입 마감·장마감 청산은 운영 설정)."""
+    """화면에 보여줄, trader.env 에서만 바꾸는 설정."""
     return {
         "mode": s.mode,
         "feed": s.feed,
@@ -348,8 +341,7 @@ def static_info(s: Settings) -> dict[str, Any]:
         "strategies": [{"id": n, "shadow": n in s.shadow_strategies} for n in s.strategies],
         "paper_initial_cash": _text(s.paper_initial_cash),
         "bar_interval_seconds": s.bar_interval_seconds,
-        "market_open": _text(s.market_open),
-        "market_close": _text(s.market_close),
+        "market": "upbit-krw",
     }
 
 
@@ -362,19 +354,13 @@ def risk_limits(s: Settings) -> RiskLimits:
         approval_ttl=timedelta(seconds=s.risk_approval_ttl_seconds),
         slippage_bps=s.slippage_bps,
         commission_rate_buy=s.commission_rate_buy,
-        enforce_market_hours=s.enforce_market_hours,
-        market_open=s.market_open,
-        market_close=s.market_close,
         commission_rate_sell=s.commission_rate_sell,
         sell_tax_rate=s.sell_tax_rate,
-        entry_cutoff=s.entry_cutoff,
         require_atr_stop=True,
         atr_stop_mult=s.risk_atr_stop_mult,
         atr_take_mult=s.risk_atr_take_mult,
         min_risk_reward=s.risk_min_risk_reward,
         max_spread_bps=s.risk_max_spread_bps,
-        near_upper_limit_pct=s.risk_near_upper_limit_pct,
-        price_decimals=s.price_decimals,
         max_open_positions=s.risk_max_open_positions,
     )
 

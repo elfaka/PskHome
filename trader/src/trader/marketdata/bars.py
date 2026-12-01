@@ -6,7 +6,6 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
-from trader.clock import kst_trade_date
 from trader.domain import Bar, Quote
 
 
@@ -59,7 +58,7 @@ class BarAggregator:
     def _close(self, symbol: str, b: _Building) -> BarUpdate:
         prev = self._last_done.get(symbol)
         missing = 0
-        if prev is not None and kst_trade_date(prev) == kst_trade_date(b.start):
+        if prev is not None:  # 24시간 시장 — 하루 경계와 상관없이 빈 봉을 센다
             gap = (b.start - prev) // timedelta(seconds=self.interval_s) - 1
             missing = max(0, gap)
         self._last_done[symbol] = b.start

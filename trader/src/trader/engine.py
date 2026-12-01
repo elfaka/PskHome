@@ -12,7 +12,7 @@
 
 규칙 청산 (전략·AI 를 거치지 않는다)
 - 매수 때 위험 관리가 정한 손절·목표가에 닿으면 EXIT
-- eod_exit 시각(KST)이 되면 보유분 EXIT
+- 24시간 시장이라 장마감 청산은 없다. 보유 평가액이 최소 주문 금액 미만(먼지)이면 청산을 시도하지 않는다
 
 멈춤 규칙
 - 기록과 실제가 어긋날 수 있는 오류(FatalEngineError, 락 상실, 체결 기록 실패)는 즉시 종료(exit 2).
@@ -27,17 +27,18 @@ import contextlib
 import logging
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 from trader.broker.base import Broker, OrderNotFound
 from trader.broker.paper import PaperBroker
-from trader.clock import KST, Clock, SimClock, kst_trade_date, to_kst
+from trader.clock import Clock, SimClock
 from trader.control import HEARTBEAT_KEY, RuntimeControls, SettingsChange, fee_schedule, risk_limits
 from trader.domain import Bar, ExecKind, ExecutionEvent, OrderStatus, Quote, Side
 from trader.execution.gateway import FatalEngineError, OrderGateway, OrderIntent
 from trader.indicators import IndicatorBook
 from trader.logging_setup import log_fields
+from trader.market import MIN_ORDER_VALUE, day_start, trade_date
 from trader.marketdata.bars import BarAggregator, BarUpdate, bucket_start
 from trader.marketdata.context import ContextProvider, NullContextProvider
 from trader.money import ZERO
@@ -55,7 +56,6 @@ log = logging.getLogger(__name__)
 EXIT_OK = 0
 EXIT_FATAL = 2
 RISK_EXIT_ID = "risk_exit"
-EOD_EXIT_ID = "eod_exit"
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,10 +66,6 @@ class EngineConfig:
     quote_flush_size: int
     killswitch_poll_s: float
     health_check_s: float
-    eod_exit: time | None = None
-    # 정규장 시작 (KST). 이보다 이른 체결(NXT 프리마켓 08:00~08:50)은 봉·지표에 넣지 않는다
-    session_open: time = time(9, 0)
-    session_close: time = time(15, 30)
     # 기록용 보조 봉 (예: 5분봉)
     extra_bar_intervals: tuple[int, ...] = ()
 
@@ -153,7 +149,6 @@ class Engine:
         self.recovery: RecoveryReport | None = None
         self.stats = {
             "quotes": 0,
-            "off_session_skipped": 0,
             "bars": 0,
             "decisions": 0,
             "orders_sent": 0,
@@ -252,14 +247,9 @@ class Engine:
             log.exception("warm-up read failed", extra=log_fields(symbol=sym))
             return []
 
-    def _in_session(self, ts: datetime) -> bool:
-        t = to_kst(ts).time()
-        return self.cfg.session_open <= t < self.cfg.session_close
-
     def _feed_history(self, sym: str, bars: list[Bar]) -> None:
         view = PortfolioView(ZERO, ZERO, ZERO)
-        # 정규장 봉만 — 백엔드 1분봉에는 NXT 프리마켓·애프터마켓 봉도 있다
-        for b in (b for b in bars if self._in_session(b.start_ts)):
+        for b in bars:
             snap = self.indicators[sym].add(b)
             for slot in self.strategies:
                 # 판단은 버린다 — 과거 봉으로 주문하지 않는다
@@ -270,13 +260,6 @@ class Engine:
     async def _on_quote(self, q: Quote) -> None:
         if isinstance(self.clock, SimClock):
             self.clock.advance_to(q.ts)
-        if not self._in_session(q.ts):
-            # 정규장 밖 체결은 봉·지표·현재가에 넣지 않는다.
-            # - 장 전: 토스 시세에 NXT 프리마켓(08:00~08:50) 체결이 섞여 온다 → 오늘 VWAP 에 섞인다.
-            # - 장 후: 15:20~15:30 종가 단일가 뒤 종가 체결이 15:30~15:33 에 찍힌다. 그 체결로 만든 봉은
-            #   다음 날 09:00 첫 체결이 와서야 완성되고, 15:19 봉과 사이가 비어 장 시작마다 "봉 누락 10~12개" 로 잡혔다.
-            self.stats["off_session_skipped"] += 1
-            return
         self.stats["quotes"] += 1
 
         prev = self.quotes.get(q.symbol)
@@ -316,7 +299,7 @@ class Engine:
             del self._quote_buf[: -self.cfg.quote_flush_size * 10]
 
     def _update_day_baseline(self) -> None:
-        today = kst_trade_date(self.clock.now())
+        today = trade_date(self.clock.now())
         if self._day == today and self._day_start_equity is not None:
             return
         if self._day != today:
@@ -345,8 +328,9 @@ class Engine:
         self.stats["bars"] += 1
         self._record_bar(upd)
 
-        if kst_trade_date(bar.start_ts) != kst_trade_date(self.clock.now()):
-            # 전날 마지막 봉 — 봉은 다음 체결이 와야 완성되므로 다음 날 첫 체결 때 여기로 온다.
+        interval = timedelta(seconds=bar.interval_s)
+        if self.clock.now() - (bar.start_ts + interval) > interval * 2:
+            # 한참 전에 끝난 봉 (시세가 끊겼다가 이어진 경우) — 봉은 다음 체결이 와야 완성된다.
             # 지표·전략 상태만 이어 붙이고, 지난 봉으로 판단·주문하지 않는다.
             self._feed_history(sym, [bar])
             return
@@ -421,7 +405,7 @@ class Engine:
                     direction_of(d.action),
                     bar_end,
                     close,
-                    horizons_for(bar_end, self.cfg.session_close),
+                    horizons_for(bar_end),
                 )
         except Exception as e:
             # 판단 기록이 없으면 주문하지 않는다
@@ -492,14 +476,8 @@ class Engine:
 
     def _risk_context(self) -> RiskContext:
         self.killswitch.refresh(force=True)
-        today = kst_trade_date(self.clock.now())
-        ctx = self.context.snapshot()
+        today = trade_date(self.clock.now())
         atr = {s: b.last.atr14 for s, b in self.indicators.items() if b.last is not None and b.last.atr14}
-        upper = {
-            s: c.upper_limit
-            for s, c in ctx.symbols.items()
-            if c.upper_limit is not None and c.limits_date == today
-        }
         return RiskContext(
             now=self.clock.now(),
             halted=self.killswitch.halted,
@@ -509,8 +487,6 @@ class Engine:
             quotes=dict(self.quotes),
             day_start_equity=self._day_start_equity if self._day == today else None,
             atr=atr,
-            upper_limits=upper,
-            provides_price_limits=ctx.provides_price_limits,
         )
 
     # ── 그림자 가상 보유 ─────────────────────────────────────────────────
@@ -525,7 +501,7 @@ class Engine:
             self.shadow_pos.pop(key, None)
 
     def _roll_shadow_day(self) -> None:
-        today = kst_trade_date(self.clock.now())
+        today = trade_date(self.clock.now())
         if self._shadow_day != today:
             self._shadow_day = today
             self.shadow_pos.clear()
@@ -536,10 +512,9 @@ class Engine:
         if not ids:
             return
         now = self.clock.now()
-        self._shadow_day = kst_trade_date(now)
-        day_start = datetime.combine(self._shadow_day, time(0, 0), KST)
+        self._shadow_day = trade_date(now)
         try:
-            rows = self.store.shadow_signals_since(ids, day_start)
+            rows = self.store.shadow_signals_since(ids, day_start(self._shadow_day))
         except Exception:
             log.exception("shadow restore failed — 그림자 가상 보유를 비운 채로 시작한다")
             return
@@ -547,13 +522,15 @@ class Engine:
             if qty is not None and qty > 0:
                 self._apply_shadow(strategy_id, sym, action, qty)
 
-    # ── 규칙 청산 (손절·목표가·장 마감) ───────────────────────────────────
+    # ── 규칙 청산 (손절·목표가) ───────────────────────────────────────────
 
     async def _rule_exits(self, q: Quote) -> None:
         sym = q.symbol
         held = self.positions.get(sym, ZERO)
         if held <= 0 or sym in self.exits.pending:
             return
+        if held * q.price < MIN_ORDER_VALUE:
+            return  # 먼지 잔량 — 최소 주문 금액 미만이라 거래소에서 팔 수 없다 (위험 관리도 거부한다)
         reason = None
         strategy_id = RISK_EXIT_ID
         p = self.protect.get(sym)
@@ -561,10 +538,6 @@ class Engine:
             reason = f"손절가 {p.stop} 도달 ({q.price})"
         elif p is not None and p.take is not None and q.price >= p.take:
             reason = f"목표가 {p.take} 도달 ({q.price})"
-        elif self.cfg.eod_exit is not None:
-            k = to_kst(q.ts)
-            if k.weekday() < 5 and k.time() >= self.cfg.eod_exit:
-                reason, strategy_id = f"장 마감 전 청산 ({self.cfg.eod_exit:%H:%M})", EOD_EXIT_ID
         if reason is None:
             return
 
@@ -724,9 +697,7 @@ class Engine:
         """검증을 통과한 새 설정을 다음 판단·체결부터 적용한다."""
         assert self.controls is not None
         s = change.settings
-        self.risk.limits = risk_limits(s)  # 진입 마감(entry_cutoff) 포함
-        if self.cfg.eod_exit != s.eod_exit:
-            self.cfg = replace(self.cfg, eod_exit=s.eod_exit)
+        self.risk.limits = risk_limits(s)
         if isinstance(self.broker, PaperBroker):
             self.broker.update_costs(fee_schedule(s), s.slippage_bps, s.participation_rate)
         for slot in self.strategies:

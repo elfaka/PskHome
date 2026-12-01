@@ -2,7 +2,7 @@
 
 - RSI(14), ATR(14): Wilder 평활
 - MACD(12, 26, 9): EMA
-- VWAP: KST 거래일마다 초기화, 대표가격 (고+저+종)/3 × 거래량
+- VWAP: 거래일(KST 09:00 경계)마다 초기화, 대표가격 (고+저+종)/3 × 거래량
 - 거래량 비율: 이번 봉 거래량 / 직전 20봉 평균
 - SMA(20)
 데이터 누락으로 reset 하면 다시 쌓일 때까지 해당 값은 None 이다.
@@ -15,8 +15,8 @@ from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 
-from trader.clock import kst_trade_date
 from trader.domain import Bar
+from trader.market import trade_date
 from trader.money import ZERO
 
 PLACES = Decimal("0.0001")
@@ -120,7 +120,7 @@ class IndicatorBook:
             sig = self.signal.add(macd)
             hist = None if sig is None else macd - sig
 
-        day = kst_trade_date(bar.start_ts)
+        day = trade_date(bar.start_ts)  # VWAP 는 거래일(KST 09:00)마다 새로 쌓는다
         if day != self.vwap_day:
             self.vwap_day, self.pv, self.vol = day, ZERO, ZERO
         typical = (bar.high + bar.low + c) / 3

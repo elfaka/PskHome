@@ -55,8 +55,6 @@ def build_feed(s: Settings, clock: Clock) -> MarketDataFeed:
         start_price=s.synthetic_start_price,
         tick_size=s.synthetic_tick_size,
         tick_seconds=s.synthetic_tick_seconds,
-        market_open=s.market_open,
-        market_close=s.market_close,
         pace=s.pace,
         clock=clock,
         days=s.synthetic_days,
@@ -123,7 +121,6 @@ def build_engine(
         fees=fee_schedule(s),
         slippage_bps=s.slippage_bps,
         participation_rate=s.participation_rate,
-        price_decimals=s.price_decimals,
     )
     account_id = store.ensure_account(s.account_name, broker.name, "KRW", s.paper_initial_cash, clock.now())
     info = static_info(s)
@@ -136,9 +133,6 @@ def build_engine(
             quote_flush_size=s.quote_flush_size,
             killswitch_poll_s=float(s.killswitch_poll_seconds),
             health_check_s=float(s.health_check_seconds),
-            eod_exit=s.eod_exit,
-            session_open=s.market_open,
-            session_close=s.session_close,
             extra_bar_intervals=(300,) if s.bar_interval_seconds == 60 else (),
         ),
         store=store,

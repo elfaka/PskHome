@@ -7,7 +7,8 @@
 - 대상: **업비트 원화 마켓 (KRW-BTC·KRW-ETH)**. 안전 장치는 재사용하고 시장 부분은 새로 만든다.
 - 전환 계획·단계·결정 사항: [`docs/crypto-transition-plan.md`](../docs/crypto-transition-plan.md) (P0 정리 → P1 시장 규칙 → P2 업비트 시세 → P3 전략 → P4 화면 → P5 운영 전환)
 - **P0 정리 완료**: 주식 전용 코드(ML·스윙 검증·종목 자동 선정·시장 폭·수급/VIX 맥락·장중 점수 전략·토스 시세 피드)를 지웠다.
-  남은 엔진은 합성 시세(synthetic)·CSV 재생으로만 돈다. 아래 "아직 주식 전제가 남은 곳" 은 P1 에서 고친다.
+- **P1 시장 규칙 완료**: 24시간·하루 경계 KST 09:00·업비트 호가 단위·최소 주문 5,000원·수량 소수 8자리(DB 0003)·상하한가 제거 (`market.py`).
+  엔진은 아직 합성 시세(synthetic)·CSV 재생으로만 돈다 (업비트 실시세는 P2). 백엔드·화면의 주식 전제는 P4.
 - 주식 시절 보관: git 브랜치 `archive/stock-trader`·태그 `stock-trader-final-20261201`, 로컬 데이터 `trader/data-archive-stock/`, 운영 DB `trader`(그대로).
 - **운영 엔진 서버는 P5 전까지 배포하지 않는다.** 지금 이미지는 `TRADER_FEED=stocksim` 을 받지 않아 기동하지 않는다 (서버는 예전 주식 이미지로 돈다).
 
@@ -18,8 +19,9 @@ trader/
 ├── src/trader/
 │   ├── config.py          # pydantic-settings, TRADER_* (.env) — 접속·실행 정보. BootSettings·load_env_values. 수수료·한도는 기본값 없음
 │   ├── logging_setup.py   # KST JSON 로그, DB URL 비밀번호·비밀값 마스킹
-│   ├── clock.py           # 내부는 tz-aware UTC, 거래일은 KST (P1: 하루 경계 09:00 으로)
+│   ├── clock.py           # 내부는 tz-aware UTC, DB 는 naive UTC (거래일은 market.trade_date)
 │   ├── money.py           # Decimal 헬퍼. float 금지
+│   ├── market.py          # 시장 규칙 (업비트 원화): 하루 경계 KST 09:00·호가 단위 표·최소 주문 5,000원·수량 8자리·마켓 코드 KRW-XXX
 │   ├── domain.py          # Quote, Bar, OrderRequest/State, Fill, ExecutionEvent, Position
 │   ├── broker/base.py     # Broker 프로토콜 (시세·잔고·주문·취소·조회·실시간 구독)
 │   ├── broker/paper.py    # PaperBroker (가상 체결)
@@ -27,7 +29,7 @@ trader/
 │   │   ├── backend_client.py   # 백엔드 공개 API 읽기 전용(GET) 클라이언트 — 엔진 패키지의 유일한 네트워크 모듈
 │   │   └── context.py          # 맥락 공급부 프로토콜 + NullContextProvider (주식 맥락 공급부는 지움)
 │   ├── indicators.py      # RSI·ATR·MACD·VWAP·SMA20·거래량 비율 (Decimal)
-│   ├── performance.py     # 신호 성과 평가 (5·15·30분·마감)
+│   ├── performance.py     # 신호 성과 평가 (5·15·30·60분 — 장 마감 기준은 없다)
 │   ├── strategy/          # Strategy 프로토콜(신호 5종), ma_cross (엔진 통합 확인용 — P3 에서 C2 로 바꾼다)
 │   ├── risk/              # approval(승인 증표), manager, killswitch, health
 │   ├── execution/gateway.py  # 주문이 브로커로 가는 유일한 경로
@@ -53,6 +55,8 @@ trader/
 - **시세 출처**: 지금은 `synthetic`·`csv` 만. P2 에서 업비트 공개 시세를 백엔드 `/api/crypto/**` 로 받는다 (엔진은 거래소에 직접 연결하지 않는다).
   개발 PC 는 `https://elfaka.kr`, 운영은 `http://pskhome-be-1:8080` (`TRADER_BACKEND_BASE_URL`).
 - **신호** BUY / SELL / HOLD / WAIT / EXIT. 주문하는 전략은 하나, 나머지는 그림자(신호·성과만).
+- **24시간 시장**: 장 시간·진입 마감·장마감 청산이 없다. 밤·주말에도 시세를 받고 손절·목표 규칙 청산이 돈다.
+  거래일은 KST 09:00 에 바뀐다 (하루 손실 기준·DAY 주문 만료·VWAP·그림자 보유 초기화). 보유 평가액이 5,000원 미만(먼지)이면 청산을 시도하지 않는다.
 - **그림자 전략은 자기 가상 보유만 본다** (`Engine.shadow_pos`, 거래일마다 초기화, 재시작 시 오늘의 그림자 신호 `inputs.signal_qty` 로 복원).
   실제 계좌 보유를 보여 주면 남이 산 것을 EXIT 해서 신호 성과가 왜곡된다.
 
@@ -75,9 +79,9 @@ trader/
 | `heartbeat` | 엔진 | 상태 신호 (DB·킬스위치·데이터 이상·마지막 시세·전략). 30초 넘게 없으면 화면이 "응답 없음" |
 
 - **운영 설정(`TUNABLE`)은 DB 가 원본이다** (2026-11-27 사용자 결정): 수수료·세율·원 단위 처리·슬리피지·체결 비율·1회 매수 금액·
-  위험 한도 3종·ATR 배수·최소 손익비·최대 스프레드·신규 매수 마감(`entry_cutoff`)·장마감 청산(`eod_exit`). 모두 재시작 없이 적용된다.
+  위험 한도 3종·ATR 배수·최소 손익비·최대 스프레드·동시 보유 종목 수. 모두 재시작 없이 적용된다.
   목록은 백엔드 `traderControl.service.ts` 의 `TUNABLE_RULES`, 프론트 `lib/trader/settingsMeta.ts` 와 같아야 한다.
-  `universe_mode`·`universe_max_symbols`·`universe_pinned` 는 주식 자동 선정용이었다 — 엔진은 `fixed` 만 받는다 (P4 에서 키를 뺀다).
+  **P1 에서 엔진 쪽에서 `entry_cutoff`·`eod_exit`·`universe_*` 를 뺐다 — 백엔드·화면은 P4 에서 맞춘다. 그 전에 화면에서 설정을 바꾸면 엔진이 모르는 키라 거부한다.**
 - 기동 순서 (`app.build_engine` → `control.resolve_settings`): trader.env 로 DB 접속 → 인스턴스 락 → DB `settings` 읽기.
   없으면 trader.env 값 + 예전 `settings_overrides` 를 합쳐 검증 후 version 1 로 저장(`SETTINGS_SEEDED`). 그것도 안 되면 기동하지 않는다.
   있으면 DB 값을 쓰고 trader.env 의 같은 키는 무시한다(경고 로그 + `env_ignored`). 최신 값이 검증에 실패하면 `previous` 로 뜬다.
@@ -95,12 +99,12 @@ trader/
    새 브로커 구현체도 첫 줄에서 `risk.approval.verify()` 를 호출한다.
 3. **전략은 브로커·DB·게이트웨이를 import 하지 않는다.** 판단(`Decision`)만 돌려준다.
 4. **client_order_id** 는 (계좌, 전략, 종목, 신호 봉 시각, 방향)에서 결정적으로 만든다. DB 에 UNIQUE. 같은 신호는 두 번 주문되지 않는다.
-5. **신규 주문 금지 조건**: 킬스위치, 엔진 오류, DB 장애·기록 실패, 잘못된 시세·봉 누락, 오래된 시세, 장 시간 외,
-   한도 초과, 판단 정보 부족(기준 평가금액·시세 없음). 판단 기록이 실패하면 주문하지 않는다.
+5. **신규 주문 금지 조건**: 킬스위치, 엔진 오류, DB 장애·기록 실패, 잘못된 시세·봉 누락, 오래된 시세,
+   한도 초과, 최소 주문 금액 미만, 판단 정보 부족(기준 평가금액·시세 없음). 판단 기록이 실패하면 주문하지 않는다. (24시간 시장이라 장 시간 조건은 없다)
 6. **DB 선기록**: PENDING_NEW 커밋에 실패하면 보내지 않는다. 보낸 뒤 기록에 실패하면 엔진을 멈춘다(exit 2).
    체결 반영(`apply_fill`)은 한 트랜잭션이고 실패하면 엔진을 멈춘다.
-7. **금액은 Decimal**(DB `DECIMAL(20,4)`, 수량 `DECIMAL(20,6)` — P1 에서 코인 8자리로). `money.D()` 는 float 을 거부한다.
-8. **시각**: 내부·DB 는 UTC(`DATETIME(6)`), 거래일은 Asia/Seoul. naive datetime 은 받지 않는다.
+7. **금액은 Decimal**(DB `DECIMAL(20,4)`, 수량 `DECIMAL(28,8)` — 코인 소수 8자리). `money.D()` 는 float 을 거부한다.
+8. **시각**: 내부·DB 는 UTC(`DATETIME(6)`), 거래일은 KST 09:00 경계(`market.trade_date`). naive datetime 은 받지 않는다.
 9. **비밀값**은 `.env`/`server/trader.env` 에만. 로그는 마스킹 필터를 거친다. `echo`/`hide_parameters` 를 켜지 않는다.
 10. **수수료·세율·한도는 설정값**이고 기본값을 넣지 않는다. 원본은 DB(engine_state `settings`), 처음 한 번만 trader.env 에서 옮긴다.
 11. **엔진 인스턴스는 1개**: MySQL `GET_LOCK`. 락 연결이 끊기면 엔진을 멈춘다.
@@ -108,22 +112,18 @@ trader/
 13. 킬스위치는 DB(`engine_state`)에 있고 사람만 끈다 (CLI `trader resume` 또는 웹 — 웹은 2단계 인증 필수). 켜지면 미체결 일괄 취소. 상태를 못 읽으면 켜진 것으로 본다.
     웹에서 위험이 커지는 조작(재개·전략 켜기·설정 변경)은 2단계 인증, 줄이는 조작(긴급 정지·전략 끄기)은 인증 없이 된다.
 14. 복구 중 DB·브로커 불일치가 있으면 킬스위치를 켠 채로 뜬다.
-15. **손절·목표가는 위험 관리가 ATR 로 정한다** (전략·AI 가 아니다). 비용(수수료·세금·슬리피지) 차감 손익비가 기준 미만이거나
-    ATR 이 없으면 매수하지 않는다. 손절·목표가·장마감 청산은 규칙으로 실행한다.
+15. **손절·목표가는 위험 관리가 ATR 로 정한다** (전략·AI 가 아니다, 업비트 호가 단위로 손절 올림·목표 내림). 비용(수수료·세금·슬리피지) 차감 손익비가 기준 미만이거나
+    ATR 이 없으면 매수하지 않는다. 손절·목표가 청산은 규칙으로 실행한다.
     — 코인 C2(주 1회 보유/현금) 를 위해 "목표 비중 전략" 경로를 두는 변경은 **사용자 승인 대기** (전환 계획 4장). 승인 없이 바꾸지 않는다.
-16. **보유분을 줄이는 매도**는 1회 금액·하루 손실·진입 마감·스프레드·데이터 이상으로 막지 않는다(청산을 막으면 더 위험).
-    킬스위치·DB/엔진 오류·오래된 시세·장 시간·수량 검사는 그대로다.
+16. **보유분을 줄이는 매도**는 1회 금액·하루 손실·스프레드·데이터 이상으로 막지 않는다(청산을 막으면 더 위험).
+    킬스위치·DB/엔진 오류·오래된 시세·수량·최소 주문 금액 검사는 그대로다 (5,000원 미만 잔량은 거래소에서 팔 수 없다).
 17. 지연·집계 데이터는 데이터 시각과 함께 다루고, 오래되면 쓰지 않는다.
-18. 상·하한가를 주는 공급부인데 값이 없으면 매수하지 않는다 (코인에는 가격 제한이 없다 — P1 에서 정리).
+18. 시장 규칙(호가 단위·최소 주문·수량 자릿수·하루 경계)은 `market.py` 한곳에만 둔다. 업비트 호가 단위 표는 실계좌 전에 공식 문서로 다시 확인한다.
 
-## 아직 주식 전제가 남은 곳 (P1·P4 에서 고친다, 전환 계획 5장)
+## 아직 주식 전제가 남은 곳 (P4 에서 고친다)
 
-- 장 시간: `engine._in_session`(09:00~15:30 밖 시세 버림)·`MARKET_CLOSED`·`entry_cutoff`·`eod_exit`·`session_close` — 그대로면 밤·주말에 보호 매도가 안 된다
-- 수량: `money.floor_shares`·`INVALID_QTY`(정수)·PaperBroker 체결 가능 수량 버림 — 그대로면 BTC 를 못 산다. DB 수량 6자리
-- 하루 경계: 자정(KST) 기준인 손실 한도·DAY 주문 만료·VWAP·그림자 초기화·화면 "오늘"
-- 가격: 원 단위 반올림(`price_decimals`) → 업비트 호가 단위 표, 최소 주문 5,000원, 상·하한가 검사·`risk_near_upper_limit_pct`
-- 종목 코드 검사(`config._check_codes` 영숫자만 — `KRW-BTC` 는 통과하지 못한다), 거래세 설정
-- 백엔드 `/api/trader/**`·프론트 `/trader` 의 장 구간·"주" 표기·종목 코드 형식
+- 백엔드 `/api/trader/**`: 장 구간(`marketPhase` 09:00~15:30)·시세 끊김 경고 시간대·"N주" 문구·종목 코드 형식(`KRW-BTC` 를 400 으로 거부)·설정 검증(`TUNABLE_RULES` 의 entry_cutoff·eod_exit·universe_*)·"오늘" 이 자정 기준
+- 프론트 `/trader`: 장 구간 표시·시간대 막대(09:00~15:30)·수량 소수 자리(0.0012 가 "0" 으로 보임)·설정 화면 문구
 
 ## 작업 규칙
 

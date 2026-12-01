@@ -142,7 +142,8 @@ def cmd_research_crypto(args: argparse.Namespace) -> int:
     from decimal import Decimal
     from pathlib import Path
 
-    from trader.clock import SystemClock, kst_trade_date
+    from trader.clock import SystemClock
+    from trader.market import trade_date
     from trader.research.costs import CostParams
     from trader.research.crypto import MARKETS, run_crypto, save
     from trader.research.daily import read_daily
@@ -159,7 +160,7 @@ def cmd_research_crypto(args: argparse.Namespace) -> int:
         print(f"일봉 파일이 없다: {', '.join(missing)} (trader research crypto-collect)")
         return 1
     # 오늘 봉(09:00 KST 시작)은 아직 진행 중이다 — 기본은 어제 봉까지
-    end_before = None if args.include_today else int(kst_trade_date(SystemClock().now()).strftime("%Y%m%d"))
+    end_before = None if args.include_today else int(trade_date(SystemClock().now()).strftime("%Y%m%d"))
     try:
         r = run_crypto(
             [read_daily(x, x.stem) for x in paths],

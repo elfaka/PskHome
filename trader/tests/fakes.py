@@ -8,7 +8,7 @@ from decimal import Decimal
 
 from trader.domain import Quote
 
-T0 = datetime(2026, 11, 26, 0, 30, tzinfo=UTC)  # KST 09:30
+T0 = datetime(2026, 11, 26, 0, 30, tzinfo=UTC)  # KST 09:30 (거래일 경계 09:00 직후)
 
 
 class ListFeed:
@@ -32,7 +32,7 @@ def quote(
     *,
     sec: int = 0,
     volume: str | int = 1000,
-    symbol: str = "005930",
+    symbol: str = "KRW-BTC",
     bid: str | int | None = None,
     ask: str | int | None = None,
     base: datetime = T0,

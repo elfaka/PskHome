@@ -36,7 +36,7 @@ class Harness:
         self.account = self.store.ensure_account("t", "paper", "KRW", Decimal(10_000_000), T0)
         self.broker.restore(self.store.load_balance(self.account), [])
         self.q = quote(10_000)
-        self.broker._last["005930"] = self.q
+        self.broker._last["KRW-BTC"] = self.q
         self.health = TradingHealth()
         self.halted = False
         self.sent: list[str] = []
@@ -63,19 +63,19 @@ class Harness:
             health=self.health,
             balance=self.store.load_balance(self.account),
             open_orders=self.store.list_open_orders(self.account),
-            quotes={"005930": self.q},
+            quotes={"KRW-BTC": self.q},
             day_start_equity=Decimal(10_000_000),
-            atr={"005930": Decimal(100)},
+            atr={"KRW-BTC": Decimal(100)},
         )
 
     def decision(self) -> int:
         return self.store.insert_decision(
-            ts=T0, strategy_id="ma", symbol="005930", bar_ts=T0, action="BUY", reason="t", inputs={}
+            ts=T0, strategy_id="ma", symbol="KRW-BTC", bar_ts=T0, action="BUY", reason="t", inputs={}
         )
 
 
 def intent(qty: int = 10, ts_offset: int = 0) -> OrderIntent:
-    return OrderIntent("ma", "005930", Side.BUY, Decimal(qty), T0 + timedelta(minutes=ts_offset))
+    return OrderIntent("ma", "KRW-BTC", Side.BUY, Decimal(qty), T0 + timedelta(minutes=ts_offset))
 
 
 @pytest.fixture
@@ -140,7 +140,7 @@ async def test_failure_to_record_ack_is_fatal(h: Harness, monkeypatch: pytest.Mo
     with pytest.raises(FatalEngineError):
         await h.gw.submit(intent(), h.decision())
     # 주문은 나갔고 DB 에는 PENDING_NEW 로 남는다 → 재시작 복구가 브로커 조회로 정리한다
-    o = h.store.get_order(make_client_order_id(h.account, "ma", "005930", T0, Side.BUY))
+    o = h.store.get_order(make_client_order_id(h.account, "ma", "KRW-BTC", T0, Side.BUY))
     assert o is not None and o.status is OrderStatus.PENDING_NEW
 
 

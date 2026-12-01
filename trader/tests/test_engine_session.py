@@ -1,9 +1,6 @@
-"""정규장 밖 체결·봉을 봉·지표에 섞지 않는다 (MySQL 없이 — store 는 가짜).
+"""24시간 시장 — 밤·주말·거래일 경계(KST 09:00)에도 시세·봉·판단이 이어진다 (MySQL 없이 — store 는 가짜).
 
-- 토스 시세에는 NXT 프리마켓(08:00~08:50) 체결이 섞여 온다 (오늘 VWAP 에 섞이면 안 된다).
-- 종가 단일가(15:20~15:30) 뒤 종가 체결이 15:30~15:33 에 찍힌다. 15:35 까지 폴링하면 그 체결로 봉이 생기고,
-  봉은 다음 체결이 와야 완성되므로 다음 날 09:00 첫 체결 때 15:19 봉과 비교돼 "봉 누락 10~12개" 가
-  장 시작마다 잡혔다 (2026-11-30·12-01 운영. 11-30 에는 프리마켓 탓으로 보고 장 전만 걸렀다).
+주식 시절에는 정규장(09:00~15:30) 밖 체결을 버렸다. 코인에서 그렇게 하면 밤·주말에 손절·목표 규칙 청산이 돌지 않는다.
 """
 
 from __future__ import annotations
@@ -18,13 +15,14 @@ from trader.domain import Bar, Quote
 from trader.engine import Engine, EngineConfig, StrategySlot
 from trader.strategy.ma_cross import MovingAverageCross
 
-DAY = datetime(2026, 11, 30, tzinfo=KST)  # 월요일
+BTC = "KRW-BTC"
+SAT = datetime(2026, 11, 28, tzinfo=KST)  # 토요일
 
 
-def make_engine() -> tuple[Engine, list[tuple[str, Any]]]:
+def make_engine(start: datetime = SAT) -> Engine:
     eng = Engine(
         cfg=EngineConfig(
-            symbols=["005930"],
+            symbols=[BTC],
             bar_interval_s=60,
             max_missing_bars=2,
             quote_flush_size=10_000,
@@ -33,13 +31,15 @@ def make_engine() -> tuple[Engine, list[tuple[str, Any]]]:
         ),
         store=MagicMock(),
         broker=MagicMock(),
-        clock=SimClock(DAY.replace(hour=8)),
+        clock=SimClock(start),
         lock=None,
         strategies=[StrategySlot(MovingAverageCross(3, 8, Decimal(1_000_000)), False)],
         risk=MagicMock(),
         account_id=1,
     )
     events: list[tuple[str, Any]] = []
+    judged: list[datetime] = []
+    exits: list[datetime] = []
 
     def record(kind: str, detail: Any, symbol: str | None = None) -> None:
         events.append((kind, detail))
@@ -47,90 +47,81 @@ def make_engine() -> tuple[Engine, list[tuple[str, Any]]]:
     async def noop(*a: Any, **k: Any) -> None:
         return None
 
-    judged: list[datetime] = []
+    async def rule_exits(q: Quote) -> None:
+        exits.append(q.ts)
 
     def stop(sym: str) -> Any:
         judged.append(eng.clock.now())
-        raise RuntimeError("판단 전에서 멈춘다 — 이 테스트는 봉·누락 감지만 본다")
+        raise RuntimeError("판단 전에서 멈춘다 — 이 테스트는 봉·판단 시점만 본다")
 
     eng._safe_risk_event = record  # type: ignore[method-assign]
     eng._poll_killswitch = noop  # type: ignore[method-assign]
-    eng._rule_exits = noop  # type: ignore[method-assign]
+    eng._rule_exits = rule_exits  # type: ignore[method-assign]
     eng._update_day_baseline = lambda: None  # type: ignore[method-assign]
     eng._portfolio_view = stop  # type: ignore[method-assign]
     eng._db_failed = lambda *a, **k: None  # type: ignore[method-assign]
+    eng.events = events  # type: ignore[attr-defined]
     eng.judged = judged  # type: ignore[attr-defined]
-    return eng, events
+    eng.exits_checked = exits  # type: ignore[attr-defined]
+    return eng
 
 
-def quote(ts: datetime, price: int = 70000) -> Quote:
-    return Quote("005930", ts, Decimal(price), Decimal(10), bid=None, ask=None, source="test")
+def quote(ts: datetime, price: int = 100_000_000) -> Quote:
+    return Quote(BTC, ts, Decimal(price), Decimal("0.01"), bid=None, ask=None, source="test")
 
 
-async def test_pre_market_trades_do_not_make_a_gap_at_the_open() -> None:
-    eng, events = make_engine()
-    pre = [DAY.replace(hour=8, minute=34, second=5), DAY.replace(hour=8, minute=49, second=40)]
-    regular = [DAY.replace(hour=9) + timedelta(minutes=i, seconds=3) for i in range(6)]
-    for t in pre + regular:
-        await eng._on_quote(quote(t))
-
-    assert [k for k, _ in events if k == "DATA_GAP"] == []
-    assert "005930" not in eng.health.data_issues
-    assert eng.stats["off_session_skipped"] == 2
-    # 시세 기록·현재가에도 넣지 않는다 (quotes 테이블 건수 = stats["quotes"])
-    assert eng.stats["quotes"] == 6
-    assert eng.quotes["005930"].ts == regular[-1]
-    # 09:00~09:04 봉 5개만 (09:05 는 아직 만드는 중)
-    assert eng.stats["bars"] == 5
-
-
-async def test_closing_auction_trade_does_not_make_a_gap_at_the_next_open() -> None:
-    eng, events = make_engine()
-    prev_day = DAY.replace(day=27)  # 금요일
-    eng.clock = SimClock(prev_day.replace(hour=15))
-    day1 = [prev_day.replace(hour=15, minute=18, second=3), prev_day.replace(hour=15, minute=19, second=3)]
-    closing = [prev_day.replace(hour=15, minute=32, second=10)]  # 종가 단일가 체결 (운영 005930: 15:32)
-    day2 = [DAY.replace(hour=9) + timedelta(minutes=i, seconds=3) for i in range(3)]
-    for t in day1 + closing + day2:
-        await eng._on_quote(quote(t))
-
-    assert [k for k, _ in events if k == "DATA_GAP"] == []
-    assert "005930" not in eng.health.data_issues
-    assert eng.stats["off_session_skipped"] == 1
-    # 봉: 15:18(금) · 15:19(금, 월요일 09:00 에 완성) · 09:00 · 09:01
-    assert eng.stats["bars"] == 4
-    # 전날 15:19 봉은 월요일 첫 체결 때 완성되지만 판단하지 않는다 — 판단은 15:18 봉(금)과 09:00·09:01 봉뿐
-    assert eng.judged == [day1[1], day2[1], day2[2]]  # type: ignore[attr-defined]
-    # 지표에는 이어 붙인다
-    last = eng.indicators["005930"].last
-    assert last is not None and last.bars == 4
-
-
-async def test_a_real_gap_during_the_session_is_still_caught() -> None:
-    eng, events = make_engine()
-    ts = [DAY.replace(hour=9) + timedelta(minutes=i, seconds=3) for i in range(3)]
-    ts += [DAY.replace(hour=9, minute=10) + timedelta(minutes=i, seconds=3) for i in range(3)]
+async def test_night_and_weekend_quotes_make_bars_and_reach_rule_exits() -> None:
+    eng = make_engine()
+    ts = [SAT.replace(hour=3) + timedelta(minutes=i, seconds=3) for i in range(5)]  # 토요일 새벽 3시
     for t in ts:
         await eng._on_quote(quote(t))
-    gaps = [d for k, d in events if k == "DATA_GAP"]
+    assert eng.stats["quotes"] == 5
+    assert eng.stats["bars"] == 4
+    assert eng.exits_checked == ts  # type: ignore[attr-defined]  # 손절·목표 검사가 밤에도 돈다
+    assert eng.judged == ts[1:]  # type: ignore[attr-defined]
+
+
+async def test_day_boundary_at_0900_does_not_drop_or_skip_bars() -> None:
+    eng = make_engine(SAT.replace(hour=8, minute=58))
+    ts = [SAT.replace(hour=8, minute=58) + timedelta(minutes=i, seconds=3) for i in range(5)]  # 08:58 ~ 09:02
+    for t in ts:
+        await eng._on_quote(quote(t))
+    assert [k for k, _ in eng.events if k == "DATA_GAP"] == []  # type: ignore[attr-defined]
+    # 08:59 봉은 09:00 첫 시세 때 완성되고, 경계를 넘었어도 판단한다 (연속 시장이다)
+    assert eng.judged == ts[1:]  # type: ignore[attr-defined]
+
+
+async def test_a_real_gap_is_still_caught() -> None:
+    eng = make_engine()
+    ts = [SAT.replace(hour=1) + timedelta(minutes=i, seconds=3) for i in range(3)]
+    ts += [SAT.replace(hour=1, minute=10) + timedelta(minutes=i, seconds=3) for i in range(3)]
+    for t in ts:
+        await eng._on_quote(quote(t))
+    gaps = [d for k, d in eng.events if k == "DATA_GAP"]  # type: ignore[attr-defined]
     assert len(gaps) == 1 and gaps[0]["missing"] == 7
-    assert eng.health.data_issues["005930"] == "봉 누락 7개"
+    assert eng.health.data_issues[BTC] == "봉 누락 7개"
 
 
-def test_warm_up_uses_regular_session_bars_only() -> None:
-    eng, _ = make_engine()
+async def test_a_bar_that_ended_long_ago_is_not_traded() -> None:
+    """시세가 한참 끊겼다가 이어지면 그 앞 봉은 지표에만 이어 붙이고 판단하지 않는다."""
+    eng = make_engine()
+    first = SAT.replace(hour=2, second=3)
+    await eng._on_quote(quote(first))
+    eng.clock = SimClock(first + timedelta(minutes=30))
+    await eng._on_quote(quote(first + timedelta(minutes=30)))
+    assert eng.judged == []  # type: ignore[attr-defined]
+    last = eng.indicators[BTC].last
+    assert last is not None and last.bars == 1
+
+
+def test_warm_up_uses_every_bar() -> None:
+    eng = make_engine()
 
     def bar(start: datetime, price: int) -> Bar:
         p = Decimal(price)
-        return Bar("005930", 60, start, p, p, p, p, Decimal(10))
+        return Bar(BTC, 60, start, p, p, p, p, Decimal("0.01"))
 
-    # 백엔드 1분봉에는 NXT 프리마켓(08:00~08:50)·애프터마켓(15:30 이후) 봉도 있다
-    pre = [bar(DAY.replace(hour=8) + timedelta(minutes=i), 90000) for i in range(50)]
-    after = [bar(DAY.replace(hour=15, minute=40) + timedelta(minutes=i), 90000) for i in range(5)]
-    eng._feed_history("005930", pre + after)
-    assert eng.indicators["005930"].last is None
-
-    regular = [bar(DAY.replace(hour=9) + timedelta(minutes=i), 70000) for i in range(3)]
-    eng._feed_history("005930", pre + regular)
-    snap = eng.indicators["005930"].last
-    assert snap is not None and snap.vwap == Decimal(70000)  # 프리마켓 90,000 원이 섞이지 않았다
+    night = [bar(SAT.replace(hour=2) + timedelta(minutes=i), 100_000_000) for i in range(3)]
+    eng._feed_history(BTC, night)
+    snap = eng.indicators[BTC].last
+    assert snap is not None and snap.bars == 3

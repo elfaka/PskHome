@@ -1,13 +1,13 @@
 """시각 처리.
 
 - 엔진 내부의 모든 시각은 tz-aware UTC 다.
-- 거래일·장 시간 판단은 Asia/Seoul 로 한다.
+- 거래일 판단은 Asia/Seoul 기준이고, 하루 경계(KST 09:00)는 trader.market 이 정한다.
 - DB(DATETIME(6))에는 tz 정보 없이 UTC 로 저장한다.
 """
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Protocol
 from zoneinfo import ZoneInfo
 
@@ -51,10 +51,6 @@ def ensure_utc(dt: datetime) -> datetime:
 
 def to_kst(dt: datetime) -> datetime:
     return ensure_utc(dt).astimezone(KST)
-
-
-def kst_trade_date(dt: datetime) -> date:
-    return to_kst(dt).date()
 
 
 def to_db(dt: datetime) -> datetime:

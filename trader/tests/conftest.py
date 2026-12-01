@@ -26,7 +26,6 @@ BASE_SETTINGS: dict[str, Any] = {
     "risk_max_position_value": "3000000",
     "risk_daily_loss_limit": "300000",
     "strategy_order_value": "1000000",
-    "enforce_market_hours": False,
 }
 
 

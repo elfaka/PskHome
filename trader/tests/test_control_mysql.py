@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime, time
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -78,7 +78,9 @@ async def test_first_start_seeds_db_settings_from_env_and_legacy_overrides(
     assert set(doc["values"]) == set(TUNABLE)
     assert doc["values"]["strategy_order_value"] == "1000000"
     assert doc["values"]["slippage_bps"] == "7"
-    assert doc["values"]["entry_cutoff"] is None  # 테스트 설정은 끔
+    assert (
+        "entry_cutoff" not in doc["values"] and "eod_exit" not in doc["values"]
+    )  # 24시간 — 장중 시각 설정이 없다
     assert eng.risk.limits.slippage_bps == 7
     seeded = events(db_engine, "SETTINGS_SEEDED")
     assert len(seeded) == 1 and seeded[0]["legacy_overrides"] == {"slippage_bps": "7"}
@@ -86,7 +88,7 @@ async def test_first_start_seeds_db_settings_from_env_and_legacy_overrides(
     assert eff["applied_version"] == 1 and eff["effective"] == doc["values"]
     assert eff["env_ignored"] == [] and eff["rejected"] is None
     assert "base" not in eff and "entry_cutoff" not in eff["info"]
-    assert eff["info"]["mode"] == "paper" and eff["info"]["symbols"] == ["005930"]
+    assert eff["info"]["mode"] == "paper" and eff["info"]["symbols"] == ["KRW-BTC"]
 
 
 async def test_db_settings_win_over_env_and_apply_live(mysql_url: str, db_engine: Engine) -> None:
@@ -101,18 +103,21 @@ async def test_db_settings_win_over_env_and_apply_live(mysql_url: str, db_engine
     assert worst is not None and worst <= 501000
     assert not events(db_engine, "SETTINGS_SEEDED")
 
-    # 화면이 새 버전을 쓰면 다음 확인 때 적용된다 (장마감 청산 시각 포함)
-    later = {**values, "risk_min_risk_reward": "0.9", "eod_exit": "15:10:00"}
+    # 화면이 새 버전을 쓰면 다음 확인 때 적용된다
+    later = {**values, "risk_min_risk_reward": "0.9", "risk_max_spread_bps": "40"}
     put_state(
         db_engine, SETTINGS_KEY, {"version": 4, "values": later, "by": "web:me", "previous": {"version": 3}}
     )
     eng._poll_controls(force=True)
     assert eng.controls.applied_version == 4
     assert eng.risk.limits.min_risk_reward == Decimal("0.9")
-    assert eng.cfg.eod_exit == time(15, 10)
+    assert eng.risk.limits.max_spread_bps == Decimal(40)
     applied = events(db_engine, "SETTINGS_APPLIED")
     assert applied[-1]["by"] == "web:me"
-    assert applied[-1]["diff"] == {"risk_min_risk_reward": ["0.5", "0.9"], "eod_exit": [None, "15:10:00"]}
+    assert applied[-1]["diff"] == {
+        "risk_min_risk_reward": ["0.5", "0.9"],
+        "risk_max_spread_bps": ["30", "40"],
+    }
     assert state(db_engine, EFFECTIVE_KEY)["applied_version"] == 4
 
 
@@ -122,7 +127,7 @@ async def test_db_settings_win_over_env_and_apply_live(mysql_url: str, db_engine
         {"strategy_order_value": "3000000"},  # 1회 주문 한도(200만)보다 크다
         {"commission_rate_buy": "1.5"},  # 비율 범위 밖
         {"paper_initial_cash": "1"},  # DB 에 둘 수 없는 설정
-        {"entry_cutoff": "15:20:00", "eod_exit": "15:10:00"},  # 진입 마감이 청산보다 늦다
+        {"eod_exit": "15:10:00"},  # 주식 시절 설정 — 코인 엔진은 모르는 키라 거부한다
     ],
 )
 async def test_invalid_db_settings_are_rejected_and_old_values_kept(
@@ -184,7 +189,7 @@ async def test_heartbeat_reports_state(mysql_url: str, db_engine: Engine) -> Non
     assert hb["mode"] == "paper" and hb["db_ok"] is True and hb["halted"] is False
     assert set(hb["strategies"]) == {"ma_cross"}
     assert hb["strategies"]["ma_cross"]["shadow"] is False
-    assert "005930" in hb["last_quote_at"]
+    assert "KRW-BTC" in hb["last_quote_at"]
 
 
 def test_settings_rejects_order_value_above_limits() -> None:
@@ -194,21 +199,18 @@ def test_settings_rejects_order_value_above_limits() -> None:
         make_settings(risk_max_order_value="4000000")  # 종목 보유 한도(300만)보다 크다
 
 
-def test_settings_checks_intraday_times() -> None:
-    with pytest.raises(ValidationError):
-        make_settings(entry_cutoff="15:10", eod_exit="15:05")
-    with pytest.raises(ValidationError):
-        make_settings(eod_exit="15:25")  # 장 마감(15:20) 뒤
-    s = make_settings(entry_cutoff="", eod_exit="15:15")
-    assert s.entry_cutoff is None and s.eod_exit == time(15, 15)
+def test_stock_session_settings_are_gone() -> None:
+    """24시간 시장 — 장 시간·진입 마감·장마감 청산 설정이 없다 (trader.env 에 남아 있어도 쓰지 않는다)."""
+    s = make_settings(eod_exit="15:15", entry_cutoff="15:00", market_open="09:00")
+    assert not hasattr(s, "eod_exit") and not hasattr(s, "entry_cutoff") and not hasattr(s, "market_open")
 
 
 def test_env_values_keep_only_written_keys(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TRADER_DATABASE_URL", "mysql+pymysql://u:p@h/db")
     monkeypatch.setenv("TRADER_SLIPPAGE_BPS", "")
-    monkeypatch.setenv("TRADER_SYMBOLS", "005930,000660")
+    monkeypatch.setenv("TRADER_SYMBOLS", "KRW-BTC,KRW-ETH")
     env = load_env_values(None)
-    assert env == {"database_url": "mysql+pymysql://u:p@h/db", "symbols": "005930,000660"}
+    assert env == {"database_url": "mysql+pymysql://u:p@h/db", "symbols": "KRW-BTC,KRW-ETH"}
     boot = BootSettings.model_validate(env)
     assert boot.account_name == "paper-default" and boot.secret_values() == ["p"]
 
@@ -222,14 +224,13 @@ def test_env_values_read_a_real_env_file_with_other_keys(tmp_path: Path) -> None
         "TRADER_COMMISSION_RATE_BUY=\n"
         "TRADER_SLIPPAGE_BPS=5\n"
         "TRADER_EOD_EXIT=15:15\n"
-        "TRADER_ENTRY_CUTOFF=\n",
+        "TRADER_RISK_MAX_OPEN_POSITIONS=\n",
         encoding="utf-8",
     )
     env = load_env_values(str(f))
-    # 빈 진입 마감은 "끔"으로 남는다 (빼면 기본값 15:00 이 살아난다)
+    # 빈 동시 보유 한도는 "제한 없음"으로 남는다. 없어진 주식 설정(EOD_EXIT)은 읽지 않는다
     assert env == {
         "database_url": "mysql+pymysql://u:p@h/db",
         "slippage_bps": "5",
-        "eod_exit": "15:15",
-        "entry_cutoff": "",
+        "risk_max_open_positions": "",
     }

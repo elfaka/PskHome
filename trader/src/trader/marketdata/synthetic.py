@@ -3,9 +3,11 @@
 가격은 호가 단위의 정수 배로만 움직인다 (float 을 쓰지 않는다). 시드가 같으면 결과가 같다.
 추세 구간이 번갈아 나오도록 일정 시간마다 방향 편향을 바꾼다 — 이동평균 교차가 실제로 생기게.
 
+24시간 시장 (업비트 원화) — 주말·밤에도 시세가 나온다. 거래량은 소수 수량이다.
+
 pace
-- fast: start_date 부터 days 거래일(주말 제외) 동안의 장중 시세를 기다림 없이 만든다
-- realtime: 현재 시각으로 tick_seconds 마다 만든다. 장 시간 밖에서는 다음 개장까지 기다린다
+- fast: start_date 의 거래일 시작(KST 09:00)부터 days 일(24시간 × days) 동안의 시세를 기다림 없이 만든다
+- realtime: 현재 시각으로 tick_seconds 마다 만든다
 """
 
 from __future__ import annotations
@@ -13,12 +15,13 @@ from __future__ import annotations
 import asyncio
 import random
 from collections.abc import AsyncIterator
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Literal
 
-from trader.clock import KST, Clock, to_kst
+from trader.clock import Clock
 from trader.domain import Quote
+from trader.market import day_start, trade_date
 
 # 방향 편향을 바꾸는 주기 (틱 수)
 REGIME_TICKS = 90
@@ -52,8 +55,6 @@ class SyntheticFeed:
         start_price: Decimal,
         tick_size: Decimal,
         tick_seconds: int,
-        market_open: time,
-        market_close: time,
         pace: Literal["fast", "realtime"],
         clock: Clock,
         start_date: date | None = None,
@@ -64,8 +65,6 @@ class SyntheticFeed:
         self.symbols = symbols
         self.tick_size = tick_size
         self.tick_seconds = tick_seconds
-        self.market_open = market_open
-        self.market_close = market_close
         self.pace = pace
         self.clock = clock
         self.start_date = start_date
@@ -82,25 +81,20 @@ class SyntheticFeed:
             symbol=symbol,
             ts=ts,
             price=price,
-            volume=Decimal(self._vol_rng.randint(10, 400)),
+            # 소수 수량 (0.001 ~ 0.4 단위)
+            volume=Decimal(self._vol_rng.randint(10, 400)) / 1000,
             bid=price,
             ask=price + self.tick_size,
             source=self.source,
         )
 
-    def _trading_days(self) -> list[date]:
-        d = self.start_date or to_kst(self.clock.now()).date()
-        out: list[date] = []
-        while len(out) < self.days:
-            if d.weekday() < 5:
-                out.append(d)
-            d += timedelta(days=1)
-        return out
+    def _first_day(self) -> date:
+        return self.start_date or trade_date(self.clock.now())
 
     def start_time(self) -> datetime | None:
         if self.pace == "realtime":
             return None
-        return datetime.combine(self._trading_days()[0], self.market_open, KST)
+        return day_start(self._first_day())
 
     async def stream(self) -> AsyncIterator[Quote]:
         if self.pace == "fast":
@@ -112,25 +106,21 @@ class SyntheticFeed:
 
     async def _fast(self) -> AsyncIterator[Quote]:
         step = timedelta(seconds=self.tick_seconds)
-        for d in self._trading_days():
-            ts = datetime.combine(d, self.market_open, KST)
-            end = datetime.combine(d, self.market_close, KST)
-            while ts < end:
-                for s in self.symbols:
-                    yield self._quote(s, ts)
-                ts += step
-            # 다른 작업(체결 이벤트 처리 등)에 차례를 넘긴다
-            await asyncio.sleep(0)
-
-    def _in_session(self, now_kst: datetime) -> bool:
-        return now_kst.weekday() < 5 and self.market_open <= now_kst.time() < self.market_close
+        ts = day_start(self._first_day())
+        end = ts + timedelta(days=self.days)
+        n = 0
+        while ts < end:
+            for s in self.symbols:
+                yield self._quote(s, ts)
+            ts += step
+            n += 1
+            if n % 360 == 0:
+                # 다른 작업(체결 이벤트 처리 등)에 차례를 넘긴다
+                await asyncio.sleep(0)
 
     async def _realtime(self) -> AsyncIterator[Quote]:
         while True:
             now = self.clock.now()
-            if self._in_session(to_kst(now)):
-                for s in self.symbols:
-                    yield self._quote(s, now)
-                await asyncio.sleep(self.tick_seconds)
-            else:
-                await asyncio.sleep(30)
+            for s in self.symbols:
+                yield self._quote(s, now)
+            await asyncio.sleep(self.tick_seconds)
