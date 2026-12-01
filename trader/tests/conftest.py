@@ -26,6 +26,11 @@ BASE_SETTINGS: dict[str, Any] = {
     "risk_max_position_value": "3000000",
     "risk_daily_loss_limit": "300000",
     "strategy_order_value": "1000000",
+    "risk_max_symbol_weight": "0.5",
+    "risk_max_total_weight": "1",
+    # 엔진 통합 테스트는 1분봉 전략으로 주문 흐름을 본다 (주간 전략은 tests/test_weekly*.py)
+    "strategies": "ma_cross",
+    "shadow_strategies": "",
 }
 
 

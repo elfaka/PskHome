@@ -43,6 +43,8 @@ class OrderIntent:
     signal_ts: datetime
     order_type: OrderType = OrderType.MARKET
     limit_price: Decimal | None = None
+    # 목표 비중 리밸런싱 (위험 관리가 손익비 대신 비중 한도로 검사)
+    rebalance: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,6 +96,7 @@ class OrderGateway:
             qty=intent.qty,
             limit_price=intent.limit_price,
             strategy_id=intent.strategy_id,
+            rebalance=intent.rebalance,
         )
 
         if self._store.order_exists(coid):

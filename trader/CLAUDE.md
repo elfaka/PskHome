@@ -10,6 +10,8 @@
 - **P1 시장 규칙 완료**: 24시간·하루 경계 KST 09:00·업비트 호가 단위·최소 주문 5,000원·수량 소수 8자리(DB 0003)·상하한가 제거 (`market.py`).
 - **P2 업비트 실시세 완료**: 백엔드 `/api/crypto/:market/{trades,orderbook,candles}` + 엔진 `feed=upbit`(백엔드 경유 폴링, 체결 번호로 중복 제거).
   기동 때 DB 봉이 모자라면 백엔드 1분봉으로 지표를 미리 채운다. 백엔드·화면의 주식 전제는 P4.
+- **P3 전략 완료**: 주간 목표 비중 — C2 28일 모멘텀(주문)·C1 200일선·C3 변동성 타깃(그림자). 일요일 일봉 종가 → 월요일 09:00 KST 이후 리밸런싱,
+  종목 칸 = 평가금액 / 종목 수 (BTC·ETH 각 50%), 밴드 10%p. 위험 관리 목표 비중 경로 (안전 규칙 15번 변경, 2026-12-01 승인).
 - 주식 시절 보관: git 브랜치 `archive/stock-trader`·태그 `stock-trader-final-20261201`, 로컬 데이터 `trader/data-archive-stock/`, 운영 DB `trader`(그대로).
 - **운영 엔진 서버는 P5 전까지 배포하지 않는다.** 지금 이미지는 `TRADER_FEED=stocksim` 을 받지 않아 기동하지 않는다 (서버는 예전 주식 이미지로 돈다).
 
@@ -32,7 +34,8 @@ trader/
 │   │   └── context.py          # 맥락 공급부 프로토콜 + NullContextProvider (주식 맥락 공급부는 지움)
 │   ├── indicators.py      # RSI·ATR·MACD·VWAP·SMA20·거래량 비율 (Decimal)
 │   ├── performance.py     # 신호 성과 평가 (5·15·30·60분 — 장 마감 기준은 없다)
-│   ├── strategy/          # Strategy 프로토콜(신호 5종), ma_cross (엔진 통합 확인용 — P3 에서 C2 로 바꾼다)
+│   ├── strategy/          # Strategy 프로토콜(1분봉 신호 5종)·ma_cross(엔진 통합 테스트용), weekly(주간 목표 비중 C2·C1·C3)
+│   ├── rebalance.py       # 주간 리밸런싱 계산 — 주(월요일 거래일)·일봉 확인(판단일 봉·연속성)·칸 안 수량·밴드
 │   ├── risk/              # approval(승인 증표), manager, killswitch, health
 │   ├── execution/gateway.py  # 주문이 브로커로 가는 유일한 경로
 │   ├── storage/           # models(테이블), store(SqlTradingStore), db(엔진·인스턴스 락)
@@ -58,6 +61,13 @@ trader/
   `TRADER_UPBIT_POLL_SECONDS`(기본 2초)마다 마켓별 최근 체결 50건·호가를 받는다 (백엔드 1초 캐시). 테스트는 `synthetic`·`csv`.
   개발 PC 는 `https://elfaka.kr`, 운영은 `http://pskhome-be-1:8080` (`TRADER_BACKEND_BASE_URL`).
 - **신호** BUY / SELL / HOLD / WAIT / EXIT. 주문하는 전략은 하나, 나머지는 그림자(신호·성과만).
+- **주간 목표 비중 (운영 기본, P3)**: `TRADER_STRATEGIES=c2_momentum,c1_trend,c3_vol`, 그림자 `c1_trend,c3_vol`.
+  엔진이 1분봉 마감마다 이번 주(월요일 09:00 KST~일요일) 판단이 끝났는지 보고, 안 끝났으면 백엔드 일봉(`/api/crypto/:market/history`, feed=upbit 에서만)으로
+  일요일 봉 종가까지 판단한다. 판단일 봉이 없거나 일봉이 이어지지 않으면 판단·주문하지 않고 `DATA_GAP` 후 5분마다 다시 받는다.
+  주문 전략은 종목 칸(평가금액 / 종목 수) 안 보유 비중이 목표와 10%p 이상 다르면 차이만큼 시장가로 사고판다 (`rebalance=True` 주문).
+  주문 ID 의 신호 시각 = 그 주 월요일 09:00 KST → 재시작해도 같은 주에 같은 방향 주문은 한 번. 위험 관리 거부·미체결·시세 없음은 5분 뒤 다시.
+  엔진이 꺼져 있었으면 같은 주 안에서 늦게라도 한 번 (판단 기록 `inputs.late`·`delay_minutes`). 그림자는 목표 비중만 기록한다 (`risk_result=SHADOW`).
+  28일·200일·σ20/365일·밴드 10%p 는 검증값으로 고정 (설정 아님). 주간 판단 기록에는 신호 성과(5~60분)를 만들지 않는다.
 - **24시간 시장**: 장 시간·진입 마감·장마감 청산이 없다. 밤·주말에도 시세를 받고 손절·목표 규칙 청산이 돈다.
   거래일은 KST 09:00 에 바뀐다 (하루 손실 기준·DAY 주문 만료·VWAP·그림자 보유 초기화). 보유 평가액이 5,000원 미만(먼지)이면 청산을 시도하지 않는다.
 - **그림자 전략은 자기 가상 보유만 본다** (`Engine.shadow_pos`, 거래일마다 초기화, 재시작 시 오늘의 그림자 신호 `inputs.signal_qty` 로 복원).
@@ -82,9 +92,9 @@ trader/
 | `heartbeat` | 엔진 | 상태 신호 (DB·킬스위치·데이터 이상·마지막 시세·전략). 30초 넘게 없으면 화면이 "응답 없음" |
 
 - **운영 설정(`TUNABLE`)은 DB 가 원본이다** (2026-11-27 사용자 결정): 수수료·세율·원 단위 처리·슬리피지·체결 비율·1회 매수 금액·
-  위험 한도 3종·ATR 배수·최소 손익비·최대 스프레드·동시 보유 종목 수. 모두 재시작 없이 적용된다.
+  위험 한도 3종·ATR 배수·최소 손익비·최대 스프레드·동시 보유 종목 수·리밸런싱 비중 한도 2종(P3). 모두 재시작 없이 적용된다.
   목록은 백엔드 `traderControl.service.ts` 의 `TUNABLE_RULES`, 프론트 `lib/trader/settingsMeta.ts` 와 같아야 한다.
-  **P1 에서 엔진 쪽에서 `entry_cutoff`·`eod_exit`·`universe_*` 를 뺐다 — 백엔드·화면은 P4 에서 맞춘다. 그 전에 화면에서 설정을 바꾸면 엔진이 모르는 키라 거부한다.**
+  **P1 에서 엔진 쪽에서 `entry_cutoff`·`eod_exit`·`universe_*` 를 뺐고, P3 에서 `risk_max_symbol_weight`·`risk_max_total_weight` 를 더했다 — 백엔드·화면은 P4 에서 맞춘다. 그 전에 화면에서 설정을 바꾸면 엔진이 거부한다.**
 - 기동 순서 (`app.build_engine` → `control.resolve_settings`): trader.env 로 DB 접속 → 인스턴스 락 → DB `settings` 읽기.
   없으면 trader.env 값 + 예전 `settings_overrides` 를 합쳐 검증 후 version 1 로 저장(`SETTINGS_SEEDED`). 그것도 안 되면 기동하지 않는다.
   있으면 DB 값을 쓰고 trader.env 의 같은 키는 무시한다(경고 로그 + `env_ignored`). 최신 값이 검증에 실패하면 `previous` 로 뜬다.
@@ -117,7 +127,10 @@ trader/
 14. 복구 중 DB·브로커 불일치가 있으면 킬스위치를 켠 채로 뜬다.
 15. **손절·목표가는 위험 관리가 ATR 로 정한다** (전략·AI 가 아니다, 업비트 호가 단위로 손절 올림·목표 내림). 비용(수수료·세금·슬리피지) 차감 손익비가 기준 미만이거나
     ATR 이 없으면 매수하지 않는다. 손절·목표가 청산은 규칙으로 실행한다.
-    — 코인 C2(주 1회 보유/현금) 를 위해 "목표 비중 전략" 경로를 두는 변경은 **사용자 승인 대기** (전환 계획 4장). 승인 없이 바꾸지 않는다.
+    **예외 — 목표 비중 경로 (2026-12-01 사용자 승인)**: 주간 리밸런싱 매수(`OrderRequest.rebalance`)는 ATR 손익비 대신
+    종목별 최대 비중(`risk_max_symbol_weight`)·전체 최대 비중(`risk_max_total_weight`, 평가금액 대비)을 검사한다. 비중 한도가 없으면 거부.
+    킬스위치·엔진/DB/데이터 이상·시세 신선도·수량·최소 금액·스프레드·1회 한도·종목 보유 한도·현금·하루 손실 검사는 그대로다.
+    손절·목표가가 없어 규칙 청산이 없다 — C2 는 최대 낙폭 −50~−60% 를 감수하는 전략이다 (화면 표시는 P4). 이 경로를 넓히는 변경은 사용자 승인 없이 하지 않는다.
 16. **보유분을 줄이는 매도**는 1회 금액·하루 손실·스프레드·데이터 이상으로 막지 않는다(청산을 막으면 더 위험).
     킬스위치·DB/엔진 오류·오래된 시세·수량·최소 주문 금액 검사는 그대로다 (5,000원 미만 잔량은 거래소에서 팔 수 없다).
 17. 지연·집계 데이터는 데이터 시각과 함께 다루고, 오래되면 쓰지 않는다.
@@ -125,7 +138,7 @@ trader/
 
 ## 아직 주식 전제가 남은 곳 (P4 에서 고친다)
 
-- 백엔드 `/api/trader/**`: 장 구간(`marketPhase` 09:00~15:30)·시세 끊김 경고 시간대·"N주" 문구·종목 코드 형식(`KRW-BTC` 를 400 으로 거부)·설정 검증(`TUNABLE_RULES` 의 entry_cutoff·eod_exit·universe_*)·"오늘" 이 자정 기준
+- 백엔드 `/api/trader/**`: 장 구간(`marketPhase` 09:00~15:30)·시세 끊김 경고 시간대·"N주" 문구·종목 코드 형식(`KRW-BTC` 를 400 으로 거부)·설정 검증(`TUNABLE_RULES` 의 entry_cutoff·eod_exit·universe_* 제거, 비중 한도 2종 추가)·"오늘" 이 자정 기준
 - 프론트 `/trader`: 장 구간 표시·시간대 막대(09:00~15:30)·수량 소수 자리(0.0012 가 "0" 으로 보임)·설정 화면 문구
 
 ## 작업 규칙

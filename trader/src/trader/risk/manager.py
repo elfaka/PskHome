@@ -11,6 +11,11 @@
 - 손절·목표가 = 진입가 ∓ ATR × 배수 (호가 단위로 손절 올림·목표 내림). 수수료·세금·슬리피지를 뺀 손익비가 기준 미만이면 거부
 - 하루 손실 한도 (거래일 시작 평가금액 대비, 실현+평가. 거래일은 KST 09:00 에 바뀐다)
 
+목표 비중 리밸런싱 매수 (`OrderRequest.rebalance`, 안전 규칙 15번 변경 — 2026-12-01 사용자 승인)
+- 손절·목표가가 없는 주간 보유/현금 전략(C2)용. ATR 손절·손익비 검사 대신
+  종목별 최대 비중(보유 + 미체결 매수 + 이번 주문) / 평가금액, 전체 최대 비중(모든 보유 + 미체결 매수 + 이번 주문) / 평가금액을 본다
+- 비중 한도가 설정되지 않았으면 거부한다 (fail closed). 나머지 매수 검사는 모두 그대로다
+
 매도(보유분 축소 — 공매도는 없다)
 - 위험을 줄이는 주문이므로 1회 금액·하루 손실·스프레드·데이터 이상(시세는 신선해야 함)으로 막지 않는다
 - 킬스위치·엔진/DB 오류·시세 신선도·수량·최소 주문 금액 검사는 그대로 적용한다 (최소 금액 미만 잔량은 거래소에서 팔 수 없다)
@@ -53,6 +58,9 @@ class RiskLimits:
     min_order_value: Decimal = MIN_ORDER_VALUE
     # 동시에 보유(또는 미체결 매수)할 수 있는 종목 수. None 이면 제한 없음. 이미 가진 종목 추가 매수는 세지 않는다
     max_open_positions: int | None = None
+    # 리밸런싱 매수의 비중 한도 (평가금액 대비 0~1). None 이면 리밸런싱 매수를 거부한다
+    max_symbol_weight: Decimal | None = None
+    max_total_weight: Decimal | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -210,38 +218,15 @@ class RiskManager:
         if value * (1 + lim.commission_rate_buy) > ctx.balance.cash - reserved:
             return self._reject("INSUFFICIENT_CASH", "주문 가능 현금 부족", value)
 
-        # 10) 손절·목표가·손익비 (ATR)
         levels: dict[str, Any] = {"entry_price": q_amount(ref)}
-        atr = ctx.atr.get(req.symbol)
-        if atr is None or atr <= 0:
-            if lim.require_atr_stop:
-                return self._reject("NO_STOP", "ATR 이 없어 손절 기준을 계산할 수 없다", value)
+        if req.rebalance:
+            # 10-R) 목표 비중 경로: ATR 손익비 대신 비중 한도 (손절·목표가 없음)
+            rejected = self._weight_check(req, ctx, ref, value, held + same_side_open)
         else:
-            # 업비트 호가 단위로: 손절은 올림, 목표는 내림 — 둘 다 보수적으로
-            stop = round_to_tick(ref - atr * lim.atr_stop_mult, up=True)
-            take = round_to_tick(ref + atr * lim.atr_take_mult, up=False)
-            rr = risk_reward(
-                ref,
-                stop,
-                take,
-                buy_cost=lim.commission_rate_buy,
-                sell_cost=lim.commission_rate_sell + lim.sell_tax_rate + slip,
-            )
-            if rr is None:
-                return self._reject("NO_STOP", "손절가를 계산할 수 없다", value)
-            levels.update(
-                stop_loss=q_amount(stop),
-                take_profit=q_amount(take),
-                risk_reward=rr.quantize(Decimal("0.0001")),
-            )
-            if rr < lim.min_risk_reward:
-                return RiskDecision(
-                    False,
-                    "LOW_RISK_REWARD",
-                    f"비용 차감 손익비 {rr:.2f} < {lim.min_risk_reward}",
-                    order_value=value,
-                    levels=levels,
-                )
+            # 10) 손절·목표가·손익비 (ATR)
+            rejected = self._atr_check(req, ctx, ref, value, slip, levels)
+        if rejected is not None:
+            return rejected
 
         # 11) 하루 손실 한도
         if ctx.day_start_equity is None:
@@ -263,3 +248,86 @@ class RiskManager:
             order_value=value,
             levels=levels,
         )
+
+    def _atr_check(
+        self,
+        req: OrderRequest,
+        ctx: RiskContext,
+        ref: Decimal,
+        value: Decimal,
+        slip: Decimal,
+        levels: dict[str, Any],
+    ) -> RiskDecision | None:
+        """ATR 손절·목표가를 levels 에 채우고, 비용 차감 손익비가 기준 미만이면 거부."""
+        lim = self.limits
+        atr = ctx.atr.get(req.symbol)
+        if atr is None or atr <= 0:
+            if lim.require_atr_stop:
+                return self._reject("NO_STOP", "ATR 이 없어 손절 기준을 계산할 수 없다", value)
+            return None
+        # 업비트 호가 단위로: 손절은 올림, 목표는 내림 — 둘 다 보수적으로
+        stop = round_to_tick(ref - atr * lim.atr_stop_mult, up=True)
+        take = round_to_tick(ref + atr * lim.atr_take_mult, up=False)
+        rr = risk_reward(
+            ref,
+            stop,
+            take,
+            buy_cost=lim.commission_rate_buy,
+            sell_cost=lim.commission_rate_sell + lim.sell_tax_rate + slip,
+        )
+        if rr is None:
+            return self._reject("NO_STOP", "손절가를 계산할 수 없다", value)
+        levels.update(
+            stop_loss=q_amount(stop),
+            take_profit=q_amount(take),
+            risk_reward=rr.quantize(Decimal("0.0001")),
+        )
+        if rr < lim.min_risk_reward:
+            return RiskDecision(
+                False,
+                "LOW_RISK_REWARD",
+                f"비용 차감 손익비 {rr:.2f} < {lim.min_risk_reward}",
+                order_value=value,
+                levels=levels,
+            )
+        return None
+
+    def _weight_check(
+        self, req: OrderRequest, ctx: RiskContext, ref: Decimal, value: Decimal, held_and_open: Decimal
+    ) -> RiskDecision | None:
+        """리밸런싱 매수: 종목별·전체 비중 한도 (평가금액 대비). 한도가 없거나 계산할 수 없으면 거부."""
+        lim = self.limits
+        if lim.max_symbol_weight is None or lim.max_total_weight is None:
+            return self._reject("NO_WEIGHT_LIMIT", "비중 한도가 설정되지 않았다", value)
+        eq = equity(ctx.balance, ctx.quotes)
+        if eq is None:
+            return self._reject("NO_QUOTE", "보유 종목 시세가 없어 평가금액을 계산할 수 없다", value)
+        if eq <= 0:
+            return self._reject("NO_EQUITY", "평가금액이 0 이하다", value)
+        mine = (held_and_open + req.qty) * ref
+        w = mine / eq
+        if w > lim.max_symbol_weight:
+            return self._reject(
+                "MAX_SYMBOL_WEIGHT", f"종목 비중 한도 초과 ({w:.4f} > {lim.max_symbol_weight})", value
+            )
+        others = ZERO
+        for sym, p in ctx.balance.positions.items():
+            if sym == req.symbol or p.qty <= 0:
+                continue
+            q = ctx.quotes.get(sym)
+            if q is None:
+                return self._reject("NO_QUOTE", "보유 종목 시세가 없어 평가금액을 계산할 수 없다", value)
+            others += p.qty * q.price
+        for o in ctx.open_orders:
+            if o.side is Side.BUY and o.symbol != req.symbol:
+                oq = ctx.quotes.get(o.symbol)
+                px = o.limit_price or (oq.price if oq is not None else None)
+                if px is None:
+                    return self._reject("NO_QUOTE", "미체결 매수 종목 시세가 없다", value)
+                others += o.remaining_qty * px
+        total = (mine + others) / eq
+        if total > lim.max_total_weight:
+            return self._reject(
+                "MAX_TOTAL_WEIGHT", f"전체 비중 한도 초과 ({total:.4f} > {lim.max_total_weight})", value
+            )
+        return None

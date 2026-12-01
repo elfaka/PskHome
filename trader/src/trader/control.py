@@ -62,6 +62,8 @@ TUNABLE: tuple[str, ...] = (
     "risk_min_risk_reward",
     "risk_max_spread_bps",
     "risk_max_open_positions",
+    "risk_max_symbol_weight",
+    "risk_max_total_weight",
 )
 # 값이 null(빈 값)이면 "끔·없음"인 설정
 NULLABLE: frozenset[str] = frozenset({"risk_max_open_positions"})
@@ -362,6 +364,8 @@ def risk_limits(s: Settings) -> RiskLimits:
         min_risk_reward=s.risk_min_risk_reward,
         max_spread_bps=s.risk_max_spread_bps,
         max_open_positions=s.risk_max_open_positions,
+        max_symbol_weight=s.risk_max_symbol_weight,
+        max_total_weight=s.risk_max_total_weight,
     )
 
 

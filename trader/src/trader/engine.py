@@ -8,7 +8,10 @@
 
 전략
 - 주문하는 전략은 하나, 나머지는 그림자(신호·성과만 기록)
-- 신호(BUY/SELL/EXIT)마다 5·15·30분·장마감 성과를 남긴다
+- 신호(BUY/SELL/EXIT)마다 5·15·30·60분 성과를 남긴다
+- 주간 목표 비중 전략(C2 주문, C1·C3 그림자): 1분봉이 끝날 때마다 이번 주(월요일 09:00 KST~) 판단이 끝났는지 보고,
+  안 끝났으면 일요일 일봉 종가로 목표 비중을 정해 종목 칸(평가금액 / 종목 수)을 맞춘다 (rebalance.py).
+  주문 ID 의 신호 시각이 그 주 월요일 09:00 이라 같은 주에 두 번 주문되지 않는다. 위험 관리가 거부하면 5분 뒤 다시
 
 규칙 청산 (전략·AI 를 거치지 않는다)
 - 매수 때 위험 관리가 정한 손절·목표가에 닿으면 EXIT
@@ -44,6 +47,7 @@ from trader.marketdata.bars import BarAggregator, BarUpdate, bucket_start
 from trader.marketdata.context import ContextProvider, NullContextProvider
 from trader.money import ZERO
 from trader.performance import direction_of, evaluate, horizons_for
+from trader.rebalance import daily_closes, decision_day, plan, week_monday
 from trader.recovery import RecoveryReport, recover
 from trader.risk.health import TradingHealth
 from trader.risk.killswitch import KillSwitch
@@ -51,12 +55,17 @@ from trader.risk.manager import RiskContext, RiskManager, equity
 from trader.storage.db import InstanceLock
 from trader.storage.store import TradingStore
 from trader.strategy.base import ORDER_ACTIONS, Decision, MarketView, PortfolioView, Strategy
+from trader.strategy.weekly import BAND, WeeklyStrategy
 
 log = logging.getLogger(__name__)
 
 EXIT_OK = 0
 EXIT_FATAL = 2
 RISK_EXIT_ID = "risk_exit"
+# 주간 리밸런싱을 다시 시도하는 간격 (위험 관리 거부·데이터 문제·일봉 받기 실패)
+WEEKLY_RETRY = timedelta(minutes=5)
+# 월요일 09:00 에서 이만큼 넘겨 판단하면 판단 기록에 late 로 남긴다 (검증은 월요일 시가 체결)
+WEEKLY_LATE = timedelta(hours=1)
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,6 +83,12 @@ class EngineConfig:
 @dataclass(slots=True)
 class StrategySlot:
     strategy: Strategy
+    shadow: bool
+
+
+@dataclass(slots=True)
+class WeeklySlot:
+    strategy: WeeklyStrategy
     shadow: bool
 
 
@@ -104,15 +119,29 @@ class Engine:
         controls: RuntimeControls | None = None,
         info: dict[str, object] | None = None,
         candles: Callable[[str], Awaitable[list[Bar]]] | None = None,
+        weekly: list[WeeklySlot] | None = None,
+        daily: Callable[[str, int], Awaitable[list[Bar]]] | None = None,
     ) -> None:
-        if sum(1 for s in strategies if not s.shadow) > 1:
+        weekly = weekly or []
+        if sum(1 for s in strategies if not s.shadow) + sum(1 for w in weekly if not w.shadow) > 1:
             raise ValueError("주문하는 전략은 하나만 둘 수 있다")
+        if not strategies and not weekly:
+            raise ValueError("전략이 하나 이상 필요하다")
         self.cfg = cfg
         self.store = store
         self.broker = broker
         self.clock = clock
         self.lock = lock
         self.strategies = strategies
+        self.weekly = weekly
+        # 일봉 공급 (종목, 필요한 개수) → 일봉. 없으면 주간 전략은 판단하지 않는다 (feed=upbit 에서만 있다)
+        self._daily = daily
+        # (전략, 종목) → 판단을 마친 주의 월요일 / 다음 시도 시각
+        self._weekly_done: dict[tuple[str, str], date] = {}
+        self._weekly_retry: dict[tuple[str, str], datetime] = {}
+        # 종목 → (월요일, 일봉) — 한 주에 한 번 받는다
+        self._daily_cache: dict[str, tuple[date, list[Bar]]] = {}
+        self._daily_gap_noted: set[tuple[str, date]] = set()
         self.account_id = account_id
         self.context: ContextProvider = context or NullContextProvider()
         self.risk = risk
@@ -161,12 +190,13 @@ class Engine:
         }
 
     @property
-    def strategy(self) -> Strategy:
+    def strategy(self) -> Strategy | WeeklyStrategy:
         """주문하는 전략 (없으면 첫 전략)."""
-        for s in self.strategies:
+        slots: list[StrategySlot | WeeklySlot] = [*self.strategies, *self.weekly]
+        for s in slots:
             if not s.shadow:
                 return s.strategy
-        return self.strategies[0].strategy
+        return slots[0].strategy
 
     # ── 실행 ─────────────────────────────────────────────────────────────
 
@@ -255,8 +285,12 @@ class Engine:
             self._feed_history(sym, bars)
 
     @property
+    def _warmup(self) -> int:
+        return max((s.strategy.warmup_bars for s in self.strategies), default=0)
+
+    @property
     def _need_bars(self) -> int:
-        return max(max(s.strategy.warmup_bars for s in self.strategies), 40)
+        return max(self._warmup, 40)
 
     def _db_bars(self, sym: str) -> list[Bar]:
         try:
@@ -359,7 +393,7 @@ class Engine:
             for slot in self.strategies:
                 slot.strategy.reset(sym)
             self.health.data_issues[sym] = f"봉 누락 {upd.missing_before}개"
-            self._recovering[sym] = max(s.strategy.warmup_bars for s in self.strategies)
+            self._recovering[sym] = max(self._warmup, 1)
             self._safe_risk_event(
                 "DATA_GAP", {"missing": upd.missing_before, "bar": bar.start_ts}, symbol=sym
             )
@@ -393,6 +427,7 @@ class Engine:
                 bar.close,
                 slot.strategy.on_bar(bar, slot_view, market),
             )
+        await self._weekly_step(sym)
 
     async def _run_strategy(
         self, slot: StrategySlot, bar_ts: datetime, bar_end: datetime, sym: str, close: Decimal, d: Decision
@@ -539,6 +574,174 @@ class Engine:
         for strategy_id, sym, action, qty in rows:
             if qty is not None and qty > 0:
                 self._apply_shadow(strategy_id, sym, action, qty)
+
+    # ── 주간 목표 비중 ───────────────────────────────────────────────────
+
+    async def _weekly_step(self, sym: str) -> None:
+        """이번 주 판단이 안 끝난 주간 전략이 있으면 판단하고, 주문 전략이면 종목 칸을 목표 비중에 맞춘다."""
+        if not self.weekly or self._daily is None:
+            return
+        now = self.clock.now()
+        monday = week_monday(trade_date(now))
+        todo = [
+            w
+            for w in self.weekly
+            if self._weekly_done.get((w.strategy.id, sym)) != monday
+            and now >= self._weekly_retry.get((w.strategy.id, sym), now)
+        ]
+        if not todo:
+            return
+        bars = await self._daily_bars(sym, monday)
+        if bars is None:
+            for w in todo:
+                self._weekly_retry[(w.strategy.id, sym)] = now + WEEKLY_RETRY
+            return
+        for w in todo:
+            await self._weekly_decide(w, sym, monday, bars)
+
+    async def _daily_bars(self, sym: str, monday: date) -> list[Bar] | None:
+        cached = self._daily_cache.get(sym)
+        if cached is not None and cached[0] == monday:
+            return cached[1]
+        assert self._daily is not None
+        need = max(w.strategy.need_days for w in self.weekly)
+        try:
+            bars = await self._daily(sym, need)
+        except Exception as e:
+            log.warning("daily candles failed", extra=log_fields(symbol=sym, err=str(e)[:200]))
+            return None
+        # 판단일 봉이 아직 없으면(백엔드 지연) 캐시하지 않고 다음에 다시 받는다
+        if any(b.start_ts == day_start(decision_day(monday)) for b in bars):
+            self._daily_cache[sym] = (monday, bars)
+        return bars
+
+    async def _weekly_decide(self, w: WeeklySlot, sym: str, monday: date, bars: list[Bar]) -> None:
+        strategy = w.strategy
+        key = (strategy.id, sym)
+        now = self.clock.now()
+        signal_ts = day_start(monday)
+        delay = now - signal_ts
+        closes, why = daily_closes(bars, monday, strategy.need_days)
+        if closes is None:
+            # 일봉이 이어지지 않거나 판단일 봉이 없다 — 판단·주문하지 않고 다시 받는다
+            if (sym, monday) not in self._daily_gap_noted:
+                self._daily_gap_noted.add((sym, monday))
+                self._safe_risk_event("DATA_GAP", {"daily": why, "week": monday.isoformat()}, symbol=sym)
+            self._daily_cache.pop(sym, None)
+            self._weekly_retry[key] = now + WEEKLY_RETRY
+            return
+        t = strategy.target(closes)
+        inputs: dict[str, object] = {
+            **t.inputs,
+            "decision_day": decision_day(monday).isoformat(),
+            "week": monday.isoformat(),
+            "delay_minutes": int(delay.total_seconds() // 60),
+            "late": delay > WEEKLY_LATE,
+        }
+        bar_ts = day_start(decision_day(monday))
+        detail = {"shadow": w.shadow}
+        if w.shadow or t.weight is None:
+            action = "WAIT" if t.weight is None else "HOLD"
+            try:
+                did = self.store.insert_decision(
+                    ts=now,
+                    strategy_id=strategy.id,
+                    symbol=sym,
+                    bar_ts=bar_ts,
+                    action=action,
+                    reason=t.reason[:255],
+                    inputs=inputs,
+                    detail=detail,
+                )
+                if w.shadow:
+                    self.store.update_decision_risk(did, "SHADOW", "그림자 전략 — 목표 비중만 기록", None)
+            except Exception as e:
+                self._db_failed("weekly decision", e)
+                self._weekly_retry[key] = now + WEEKLY_RETRY
+                return
+            self.stats["decisions"] += 1
+            self._weekly_done[key] = monday
+            return
+
+        # ── 주문 전략: 종목 칸을 목표 비중에 맞춘다 ──
+        q = self.quotes.get(sym)
+        try:
+            bal = self.store.load_balance(self.account_id)
+            opens = [o for o in self.store.list_open_orders(self.account_id) if o.symbol == sym]
+        except Exception as e:
+            self._db_failed("weekly balance", e)
+            self._weekly_retry[key] = now + WEEKLY_RETRY
+            return
+        eq = equity(bal, self.quotes)
+        if q is None or eq is None or opens:
+            # 시세·평가금액이 아직 없거나 이 종목 미체결 주문이 있다 — 기다렸다 다시
+            self._weekly_retry[key] = now + WEEKLY_RETRY
+            return
+        lim = self.risk.limits
+        slip = lim.slippage_bps / Decimal(10000)
+        p = plan(
+            target=t.weight,
+            held=bal.qty(sym),
+            price=q.price,
+            buy_ref=(q.ask or q.price) * (1 + slip),
+            equity=eq,
+            allocation=Decimal(1) / len(self.cfg.symbols),
+            commission_buy=lim.commission_rate_buy,
+            band=BAND,
+        )
+        inputs.update(
+            current_weight=p.current_weight.quantize(Decimal("0.0001")),
+            slot_value=p.slot_value.quantize(Decimal("0.0001")),
+            equity=eq,
+            price=q.price,
+        )
+        try:
+            did = self.store.insert_decision(
+                ts=now,
+                strategy_id=strategy.id,
+                symbol=sym,
+                bar_ts=bar_ts,
+                action=p.action,
+                reason=f"{t.reason}; {p.reason}"[:255],
+                inputs={**inputs, "signal_qty": p.qty},
+                detail=detail,
+            )
+        except Exception as e:
+            # 판단 기록이 없으면 주문하지 않는다
+            self._db_failed("weekly decision", e)
+            self._weekly_retry[key] = now + WEEKLY_RETRY
+            return
+        self.stats["decisions"] += 1
+        if p.action == "HOLD" or p.qty is None:
+            self._weekly_done[key] = monday
+            return
+        if p.action == "BUY" and self.controls is not None and not self.controls.enabled(strategy.id):
+            # 꺼진 전략은 신규 매수만 안 한다 — 켜지면 이번 주 안에 다시 본다
+            try:
+                self.store.update_decision_risk(
+                    did, "STRATEGY_OFF", "전략이 꺼져 있다 — 신규 매수 안 함", None
+                )
+            except Exception as e:
+                self._db_failed("strategy off note", e)
+            self._weekly_retry[key] = now + WEEKLY_RETRY
+            return
+        outcome = await self._submit(
+            OrderIntent(
+                strategy_id=strategy.id,
+                symbol=sym,
+                side=Side.BUY if p.action == "BUY" else Side.SELL,
+                qty=p.qty,
+                signal_ts=signal_ts,
+                rebalance=True,
+            ),
+            did,
+            p.action,
+        )
+        if outcome in ("SENT", "DUPLICATE", "BROKER_REJECTED", "BROKER_ERROR"):
+            # 주문 기록이 생겼다 — 같은 주문 ID 로는 다시 나가지 않으므로 이번 주는 끝
+            self._weekly_done[key] = monday
+        else:
+            self._weekly_retry[key] = now + WEEKLY_RETRY
 
     # ── 규칙 청산 (손절·목표가) ───────────────────────────────────────────
 
@@ -725,6 +928,7 @@ class Engine:
 
     def _heartbeat(self) -> None:
         now = self.clock.now()
+        slots: list[StrategySlot | WeeklySlot] = [*self.strategies, *self.weekly]
         value: dict[str, object] = {
             "at": now.isoformat(),
             "started_at": self.started_at.isoformat() if self.started_at else None,
@@ -739,7 +943,7 @@ class Engine:
                     "shadow": slot.shadow,
                     "enabled": self.controls.enabled(slot.strategy.id) if self.controls else True,
                 }
-                for slot in self.strategies
+                for slot in slots
             },
             "stats": dict(self.stats),
         }

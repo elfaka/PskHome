@@ -15,7 +15,7 @@ from trader.clock import Clock, SimClock, SystemClock
 from trader.config import BootSettings, Settings
 from trader.control import RuntimeControls, fee_schedule, resolve_settings, risk_limits, static_info
 from trader.domain import Bar
-from trader.engine import Engine, EngineConfig, StrategySlot
+from trader.engine import Engine, EngineConfig, StrategySlot, WeeklySlot
 from trader.marketdata.backend_client import BackendClient, dec, parse_ts
 from trader.marketdata.base import MarketDataFeed
 from trader.marketdata.csv_replay import CsvReplayFeed
@@ -27,6 +27,7 @@ from trader.storage.models import SCHEMA_REVISION
 from trader.storage.store import SqlTradingStore
 from trader.strategy.base import Strategy
 from trader.strategy.ma_cross import MovingAverageCross
+from trader.strategy.weekly import WEEKLY
 
 log = logging.getLogger(__name__)
 
@@ -70,10 +71,39 @@ def build_feed(s: Settings, clock: Clock) -> MarketDataFeed:
 
 
 def build_strategies(s: Settings) -> list[StrategySlot]:
+    """1분봉 판단 전략 (ma_cross — 엔진 통합 테스트용)."""
     made: dict[str, Strategy] = {
         "ma_cross": MovingAverageCross(s.strategy_fast, s.strategy_slow, s.strategy_order_value),
     }
-    return [StrategySlot(made[name], shadow=name in s.shadow_strategies) for name in s.strategies]
+    return [StrategySlot(made[n], shadow=n in s.shadow_strategies) for n in s.strategies if n in made]
+
+
+def build_weekly(s: Settings) -> list[WeeklySlot]:
+    """주간 목표 비중 전략 (c2_momentum 주문, c1_trend·c3_vol 그림자)."""
+    return [WeeklySlot(WEEKLY[n](), shadow=n in s.shadow_strategies) for n in s.strategies if n in WEEKLY]
+
+
+async def fetch_daily(client: BackendClient, sym: str, need: int, *, max_pages: int = 5) -> list[Bar]:
+    """백엔드 일봉(업비트, KST 09:00 시작)을 need 개 이상 모일 때까지 과거로 이어 받는다 (오래된 것부터)."""
+    by_start: dict[datetime, Bar] = {}
+    to: str | None = None
+    for _ in range(max_pages):
+        raw, to = await client.crypto_history(sym, to)
+        for c in raw:
+            b = Bar(
+                sym,
+                86400,
+                parse_ts(c["time"]),
+                dec(c["open"]),
+                dec(c["high"]),
+                dec(c["low"]),
+                dec(c["close"]),
+                dec(c["volume"]),
+            )
+            by_start[b.start_ts] = b
+        if not to or not raw or len(by_start) >= need + 2:
+            break
+    return [by_start[k] for k in sorted(by_start)]
 
 
 def build_engine(
@@ -153,6 +183,14 @@ def build_engine(
             for c in raw
         ]
 
+    async def daily(sym: str, need: int) -> list[Bar]:
+        """주간 전략 판단용 일봉 (업비트 실시세일 때만)."""
+        client = BackendClient(s.backend_base_url, timeout_s=15.0)
+        try:
+            return await fetch_daily(client, sym, need)
+        finally:
+            await client.close()
+
     info = static_info(s)
     info["symbols"] = list(symbols)
     return Engine(
@@ -182,4 +220,6 @@ def build_engine(
         ),
         info=info,
         candles=candles if s.feed == "upbit" else None,
+        weekly=build_weekly(s),
+        daily=daily if s.feed == "upbit" else None,
     )

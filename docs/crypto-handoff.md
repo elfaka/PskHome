@@ -6,7 +6,7 @@
 ## 1. 한 줄 요약
 
 주식(토스·KRX) 자동매매를 **업비트 원화 코인 자동매매**로 바꾸는 중이다. 안전 장치는 재사용하고 시장 부분을 새로 만든다.
-P0(정리)·P1(시장 규칙)·P2(업비트 실시세)까지 끝났고, **다음은 P3(전략: C2 시계열 모멘텀)** 이다. 아직 **가상매매만** 하며 실주문 코드는 없다.
+P0(정리)·P1(시장 규칙)·P2(업비트 실시세)·**P3(전략: C2 주간 목표 비중)** 까지 끝났고, **다음은 P4(백엔드·화면)** 이다. 아직 **가상매매만** 하며 실주문 코드는 없다.
 
 ## 2. 사용자 (작업 방식)
 
@@ -26,9 +26,10 @@ P0(정리)·P1(시장 규칙)·P2(업비트 실시세)까지 끝났고, **다음
 | 2026-12-01 | 백업 방식: git 보관 브랜치·태그 + 로컬 데이터 폴더 이동 (완료, 4장) |
 | 2026-12-01 | P0 → P1 → P2 순서로 진행 승인 (각각 "P0부터 시작", "P1 진행", "P2 진행") |
 | 기본값 (사용자가 따로 말하지 않음) | 거래소 **업비트 원화**, 대상 **KRW-BTC·KRW-ETH**, 지금 운영 중인 주식 엔진은 코인 엔진 준비까지 그대로 둠 |
+| 2026-12-01 | **P3 전 결정 4건 제안대로 승인** ("제안대로 진행"): ① 안전 규칙 15번 변경 — 목표 비중 전략 경로(손익비 검사 대신 비중 한도·하루 손실·킬스위치·시세 신선도·DB 장애 검사, 손절 없음, 낙폭 −50~−60% 화면 표시) ② BTC·ETH 각 50% 칸 ③ `/stocksim` 유지 ④ 운영 DB 새 `trader_crypto` |
 | 이전부터 | 1단계는 가상매매만. 실주문 코드는 사용자 승인 전까지 쓰지 않는다. AI 는 점수만, 주문 여부·금액은 규칙 코드 |
 
-### 아직 사용자 결정을 기다리는 것 (P3 전에 물어야 한다)
+### (해결됨 2026-12-01 — 아래 4건 모두 제안대로 승인. 기록용으로 남긴다)
 
 1. **안전 규칙 15번 변경** — 지금 위험 관리는 "ATR 로 손절·목표를 정하고 비용 차감 손익비가 기준 미만이면 매수 금지" 다.
    C2(주 1회 보유/현금) 는 손절·목표가 없는 전략이라 이 규칙으로는 사지 못한다.
@@ -71,6 +72,7 @@ P0(정리)·P1(시장 규칙)·P2(업비트 실시세)까지 끝났고, **다음
 | **P2 업비트 실시세** | 25fdbc9 | 백엔드 `GET /api/crypto/:market/{trades,orderbook,candles,history}` (업비트 공개 시세, 키 없음, 공용 호출 간격 120ms, 1초 캐시). 엔진 `feed=upbit` (`marketdata/upbit_feed.py`, 2초 폴링, 체결 번호로 중복 제거), 기동 때 백엔드 1분봉으로 지표 미리 채우기 |
 | CI 수정 | 41c0463, 51be455 | 합성 시세 한 틱을 가격의 0.1% 로 (1,000원이면 ATR 이 비용보다 작아 모든 매수가 막혔다), 수량 컬럼 기대값 28,8, 화면 설정 우선 테스트 허용 폭 |
 | CI 진단 | c590213 | 테스트가 실패하면 실패한 테스트 이름·메시지를 GitHub 주석으로 남긴다 (작업 로그는 로그인해야 보이지만 주석은 공개 API `repos/elfaka/PskHome/check-runs/<id>/annotations` 로 읽힌다) |
+| **P3 전략** | (이 문서와 같은 커밋) | 주간 목표 비중 `strategy/weekly.py` (C2 주문, C1·C3 그림자, 검증 코드와 같은 값) + `rebalance.py` (주·일봉 확인·칸 수량·밴드 10%p) + 엔진 `_weekly_step` (월요일 09:00 KST 이후, 같은 주 늦게라도 한 번·late 표시, 거부 시 5분 뒤 재시도, 주문 ID 신호 시각 = 그 주 월요일 09:00) + 위험 관리 목표 비중 경로(`OrderRequest.rebalance`, 비중 한도 2종 `risk_max_symbol_weight`·`risk_max_total_weight`). 운영 기본 전략 `c2_momentum,c1_trend,c3_vol`. `ma_cross` 는 엔진 통합 테스트용으로만 남김 |
 | 체결 번호 | a957c94 | 업비트 체결 번호(17자리)를 문자열로 — JS 숫자로 읽으면 `…0001` 이 `…0000` 이 되어 체결이 누락될 수 있었다. **운영 배포 확인함** |
 
 확인된 것: 운영 백엔드 실시세로 엔진 피드를 20초 돌려 BTC 12건·ETH 30건 시세가 호가와 함께 들어왔다.
@@ -87,23 +89,22 @@ P0(정리)·P1(시장 규칙)·P2(업비트 실시세)까지 끝났고, **다음
 
 ## 8. 다음 할 일
 
-### P3 전략 (3장의 결정 1·2 를 먼저 받는다)
-- C2 주문 전략: 거래일 경계(09:00 KST) 뒤 주 1회(일요일 봉 종가 기준 → 월요일 09:00 이후 첫 시세) 목표 비중 0%/100% 를 코인별 자금 칸(50%)에 맞춘다
-- C1·C3 그림자 전략 (기록만). `ma_cross` 정리
-- 목표 비중 매매 경로 (결정 1 승인 시): 위험 관리에 "리밸런싱" 판단 — 손익비 검사 대신 비중 한도·하루 손실·킬스위치·시세 신선도·DB 장애
-- 일봉 판단 데이터: 엔진이 1분봉에서 일봉을 만들거나 백엔드 `/api/crypto/:market/history` 일봉을 쓴다 (시세 신선도·누락 처리 포함)
-- 테스트: 주간 리밸런싱 시점, 킬스위치, 재시작 복구(같은 주에 두 번 사지 않기 — client_order_id 를 주 단위로)
+### P3 전략 — 완료 (2026-12-01)
+- 주의: 운영 설정에 `risk_max_symbol_weight`(2종목이면 0.5 이상)·`risk_max_total_weight`(1) 가 필수가 됐다. 리밸런싱 매수 1건은 칸 크기(평가금액 / 종목 수)까지 커지므로
+  `risk_max_order_value`·`risk_max_position_value` 를 그 이상으로 둬야 한다 (아니면 MAX_ORDER_VALUE 로 거부). 개발 PC `trader/.env` 에도 두 키를 넣어야 `trader run` 이 뜬다.
+- 검증과 다른 점: 검증은 코인마다 따로 굴렸지만 엔진은 전체 평가금액 / 종목 수 로 칸을 잡아, 두 코인을 보유 중이면 매주 밴드 밖으로 벌어질 때 50:50 쪽으로 다시 맞춘다.
 
 ### P4 화면 (백엔드 `modules/trader` + 프론트 `/trader`)
 - 장 구간(`marketPhase` 09:00~15:30)·시세 끊김 경고 시간대 → 24시간
 - "N주" 문구·수량 표시(0.0012 가 "0" 으로 보임 — `formatDec` 소수 자리) → 소수 8자리
 - 종목 코드 검사(`KRW-BTC` 를 400 으로 거부하는 정규식: traderCharts·traderControl·프론트 settingsMeta)
-- 설정 검증 `TUNABLE_RULES`·프론트 `settingsMeta.ts` 에서 entry_cutoff·eod_exit·universe_* 제거 (엔진 `control.TUNABLE` 과 같아야 한다)
+- 설정 검증 `TUNABLE_RULES`·프론트 `settingsMeta.ts` 에서 entry_cutoff·eod_exit·universe_* 제거, `risk_max_symbol_weight`·`risk_max_total_weight` 추가 (엔진 `control.TUNABLE` 과 같아야 한다)
+- 주간 판단 표시: C2 목표 비중·28일 수익률·지금 비중·late, C1·C3 그림자 목표 비중, "손절 없음 — 최대 낙폭 −50~−60% 감수" 안내
 - "오늘" = 자정 → KST 09:00 경계, 시간대 막대 24시간, 주식 활동 로그 문구(시장 폭·종목 선정) 정리
 
 ### P5 운영 전환 (사용자가 실행하는 부분이 있다)
 - 새 DB `trader_crypto`·최소 권한 계정 SQL 작성 (`trader/db/` — **실행은 사용자**)
-- `server/trader.env.example` 코인용 (`TRADER_FEED=upbit`, `TRADER_PACE=realtime`, `TRADER_SYMBOLS=KRW-BTC,KRW-ETH`, `TRADER_BACKEND_BASE_URL=http://pskhome-be-1:8080`, 수수료 0.0005, 세율 0)
+- `server/trader.env.example` 코인용 (`TRADER_FEED=upbit`, `TRADER_PACE=realtime`, `TRADER_SYMBOLS=KRW-BTC,KRW-ETH`, `TRADER_BACKEND_BASE_URL=http://pskhome-be-1:8080`, 수수료 0.0005, 세율 0, `TRADER_STRATEGIES=c2_momentum,c1_trend,c3_vol`, 그림자 `c1_trend,c3_vol`, 비중 한도 0.5·1, 1회·종목 한도 ≥ 칸 크기)
 - `server/docker-compose-trader.yaml` 의 `TRADER_FEED: stocksim`·`TRADER_STOCKSIM_BASE_URL` 정리
 - 주식 엔진 정지·코인 엔진 배포는 **사용자**가 한다 (GitHub Actions "Trader Engine" workflow_dispatch `deploy`)
 - 백엔드 `TRADER_DATABASE_URL` 을 새 DB 로 (사용자)

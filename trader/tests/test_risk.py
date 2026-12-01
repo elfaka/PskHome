@@ -202,3 +202,84 @@ def test_stop_and_take_are_rounded_conservatively_to_upbit_ticks() -> None:
     # 1억 + 3 × 333,333.33 = 100,999,999.99 → 내림 100,999,000
     assert d.levels["stop_loss"] == Decimal(99_501_000)
     assert d.levels["take_profit"] == Decimal(100_999_000)
+
+
+# ── 목표 비중 리밸런싱 경로 (안전 규칙 15번 변경, 2026-12-01 승인) ──────────────────
+
+ETH = "KRW-ETH"
+WEIGHTED = replace(
+    LIMITS,
+    max_order_value=Decimal(6_000_000),
+    max_position_value=Decimal(6_000_000),
+    max_symbol_weight=Decimal("0.5"),
+    max_total_weight=Decimal(1),
+)
+RW = RiskManager(WEIGHTED)
+
+
+def rebuy(qty: str = "0.049", sym: str = BTC) -> OrderRequest:
+    return OrderRequest("r1", sym, Side.BUY, OrderType.MARKET, Decimal(qty), rebalance=True)
+
+
+def test_rebalance_buy_needs_no_atr_and_has_no_stop() -> None:
+    d = RW.evaluate(rebuy(), ctx(atr={}))
+    assert d.approved and d.code == "APPROVED"
+    assert "stop_loss" not in d.levels and "take_profit" not in d.levels
+    # 같은 주문을 일반 경로로 내면 ATR 이 없어 막힌다 (일반 경로는 그대로)
+    plain = OrderRequest("r1", BTC, Side.BUY, OrderType.MARKET, Decimal("0.049"))
+    assert RW.evaluate(plain, ctx(atr={})).code == "NO_STOP"
+
+
+def test_rebalance_flag_is_part_of_the_approval() -> None:
+    d = RW.evaluate(rebuy(), ctx(atr={}))
+    assert d.approval is not None
+    plain = OrderRequest("r1", BTC, Side.BUY, OrderType.MARKET, Decimal("0.049"))
+    with pytest.raises(Exception, match="내용이 다르다"):
+        verify(plain, d.approval, T0)
+
+
+def test_rebalance_symbol_weight_limit() -> None:
+    d = RW.evaluate(rebuy("0.051"), ctx(atr={}))  # 510만원 / 1,000만원 > 0.5
+    assert not d.approved and d.code == "MAX_SYMBOL_WEIGHT"
+
+
+def test_rebalance_total_weight_limit_counts_other_holdings_and_open_buys() -> None:
+    bal = AccountBalance(Decimal(5_000_000), {ETH: Position(ETH, Decimal(1), Decimal(5_000_000))})
+    quotes = {BTC: quote(PRICE), ETH: quote(5_000_000, symbol=ETH)}
+    tight = RiskManager(replace(WEIGHTED, max_total_weight=Decimal("0.9")))
+    d = tight.evaluate(rebuy("0.045"), ctx(atr={}, balance=bal, quotes=quotes))
+    assert not d.approved and d.code == "MAX_TOTAL_WEIGHT"  # 500 + 450 = 950만원 / 1,000만원
+    assert RW.evaluate(rebuy("0.045"), ctx(atr={}, balance=bal, quotes=quotes)).approved
+
+
+def test_rebalance_without_weight_limits_is_refused() -> None:
+    d = RM.evaluate(rebuy("0.009"), ctx(atr={}))
+    assert not d.approved and d.code == "NO_WEIGHT_LIMIT"
+
+
+@pytest.mark.parametrize(
+    "kw, code",
+    [
+        ({"halted": True}, "HALTED"),
+        ({"health": TradingHealth(db_ok=False)}, "DB_UNHEALTHY"),
+        ({"health": TradingHealth(data_issues={BTC: "gap"})}, "DATA_UNHEALTHY"),
+        ({"now": T0 + timedelta(seconds=6)}, "STALE_QUOTE"),
+        ({"day_start_equity": Decimal(10_200_000)}, "DAILY_LOSS_LIMIT"),
+        ({"day_start_equity": None}, "NO_DAY_BASELINE"),
+    ],
+)
+def test_rebalance_keeps_other_buy_checks(kw: dict[str, object], code: str) -> None:
+    d = RW.evaluate(rebuy(), ctx(**{"atr": {}, **kw}))
+    assert not d.approved and d.code == code
+
+
+def test_rebalance_needs_cash() -> None:
+    bal = AccountBalance(Decimal(1_000_000), {ETH: Position(ETH, Decimal(1), Decimal(9_000_000))})
+    quotes = {BTC: quote(PRICE), ETH: quote(9_000_000, symbol=ETH)}
+    d = RW.evaluate(rebuy("0.011"), ctx(atr={}, balance=bal, quotes=quotes))
+    assert not d.approved and d.code == "INSUFFICIENT_CASH"
+
+
+def test_rebalance_max_order_value_still_applies() -> None:
+    d = RM.evaluate(rebuy(), ctx(atr={}))  # 기본 한도 100만원 < 490만원 (비중 한도보다 먼저 걸린다)
+    assert not d.approved and d.code == "MAX_ORDER_VALUE"

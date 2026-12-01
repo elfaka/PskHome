@@ -21,6 +21,10 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 from trader.market import valid_symbol
 from trader.money import RoundingMode
 
+# 전략 이름 — 1분봉 판단(신호) / 주간 목표 비중 (app.build_strategies 와 같아야 한다)
+MINUTE_STRATEGIES: tuple[str, ...] = ("ma_cross",)
+WEEKLY_STRATEGIES: tuple[str, ...] = ("c2_momentum", "c1_trend", "c3_vol")
+
 NonNegDecimal = Annotated[Decimal, Field(ge=0)]
 PosDecimal = Annotated[Decimal, Field(gt=0)]
 Rate = Annotated[Decimal, Field(ge=0, lt=1)]
@@ -96,13 +100,20 @@ class Settings(BaseSettings):
     risk_atr_take_mult: PosDecimal = Decimal(3)
     risk_min_risk_reward: PosDecimal = Decimal("1.5")
     risk_max_spread_bps: PosDecimal = Decimal(30)
+    # 리밸런싱(목표 비중) 매수의 비중 한도 — 평가금액 대비. 종목별 / 전체 (기본값 없음)
+    risk_max_symbol_weight: Annotated[Decimal, Field(gt=0, le=1)]
+    risk_max_total_weight: Annotated[Decimal, Field(gt=0, le=1)]
 
     # ── 전략 ──────────────────────────────────────────────────────────────
     # 돌릴 전략과, 그중 주문하지 않고 신호·성과만 기록할 전략(그림자)
-    strategies: Annotated[list[str], NoDecode] = Field(default_factory=lambda: ["ma_cross"])
-    shadow_strategies: Annotated[list[str], NoDecode] = Field(default_factory=list)
+    # 주간 목표 비중: c2_momentum(28일 모멘텀, 주문)·c1_trend(200일선)·c3_vol(변동성 타깃) — strategy/weekly.py
+    # ma_cross 는 1분봉 엔진 통합 테스트용이다 (운영에서 쓰지 않는다)
+    strategies: Annotated[list[str], NoDecode] = Field(
+        default_factory=lambda: ["c2_momentum", "c1_trend", "c3_vol"]
+    )
+    shadow_strategies: Annotated[list[str], NoDecode] = Field(default_factory=lambda: ["c1_trend", "c3_vol"])
 
-    # 이동평균 교차
+    # 이동평균 교차 (테스트용)
     strategy_fast: int = Field(default=5, ge=1)
     strategy_slow: int = Field(default=20, ge=2)
     # 매수 1회에 쓸 금액. 수량 = 금액 / 종가 (소수 8자리 내림)
@@ -145,7 +156,7 @@ class Settings(BaseSettings):
             raise ValueError("csv 재생은 pace=fast 만 지원한다")
         if self.feed == "upbit" and self.pace != "realtime":
             raise ValueError("feed=upbit 은 pace=realtime 이어야 한다")
-        known = {"ma_cross"}
+        known = set(MINUTE_STRATEGIES) | set(WEEKLY_STRATEGIES)
         if not self.strategies or set(self.strategies) - known:
             raise ValueError(f"strategies 는 {sorted(known)} 중에서 고른다")
         if set(self.shadow_strategies) - set(self.strategies):
@@ -158,7 +169,22 @@ class Settings(BaseSettings):
             raise ValueError("strategy_order_value 는 risk_max_order_value 이하여야 한다")
         if self.risk_max_order_value > self.risk_max_position_value:
             raise ValueError("risk_max_order_value 는 risk_max_position_value 이하여야 한다")
+        # 주간 전략이 주문하면 종목마다 평가금액 / 종목 수 만큼 담는다 — 비중 한도가 그보다 작으면 매수가 늘 거부된다
+        if self.order_strategy in WEEKLY_STRATEGIES:
+            alloc = Decimal(1) / len(self.symbols)
+            if self.risk_max_symbol_weight < alloc:
+                raise ValueError(f"risk_max_symbol_weight 는 종목 칸 비중 {alloc:.4f} 이상이어야 한다")
+            if self.risk_max_total_weight < min(Decimal(1), alloc * len(self.symbols)):
+                raise ValueError("risk_max_total_weight 는 1 이어야 한다 (모든 칸을 다 채울 수 있게)")
+        if self.risk_max_symbol_weight > self.risk_max_total_weight:
+            raise ValueError("risk_max_symbol_weight 는 risk_max_total_weight 이하여야 한다")
         return self
+
+    @property
+    def order_strategy(self) -> str | None:
+        """주문하는 전략 (없으면 None)."""
+        rest = [s for s in self.strategies if s not in self.shadow_strategies]
+        return rest[0] if rest else None
 
     def secret_values(self) -> list[str]:
         """로그 마스킹 대상 비밀값."""
