@@ -13,7 +13,8 @@
 - **P3 전략 완료**: 주간 목표 비중 — C2 28일 모멘텀(주문)·C1 200일선·C3 변동성 타깃(그림자). 일요일 일봉 종가 → 월요일 09:00 KST 이후 리밸런싱,
   종목 칸 = 평가금액 / 종목 수 (BTC·ETH 각 50%), 밴드 10%p. 위험 관리 목표 비중 경로 (안전 규칙 15번 변경, 2026-12-01 승인).
 - 주식 시절 보관: git 브랜치 `archive/stock-trader`·태그 `stock-trader-final-20261201`, 로컬 데이터 `trader/data-archive-stock/`, 운영 DB `trader`(그대로).
-- **운영 엔진 서버는 P5 전까지 배포하지 않는다.** 지금 이미지는 `TRADER_FEED=stocksim` 을 받지 않아 기동하지 않는다 (서버는 예전 주식 이미지로 돈다).
+- **P5 운영 전환**: 코인 엔진 DB 는 `trader_crypto`(기존 계정 3개에 권한만 추가). 서버 순서는 `README.md` "코인 운영 전환 (P5)".
+  운영 compose 는 `feed=upbit`·백엔드 `http://pskhome-be-1:8080`. 예시 `server/trader.env.example` 은 `tests/test_server_env_example.py` 가 엔진 검증으로 확인한다.
 
 ## 구조
 

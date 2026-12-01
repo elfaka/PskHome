@@ -104,13 +104,13 @@ P0(정리)·P1(시장 규칙)·P2(업비트 실시세)·P3(전략: C2 주간 목
 - 프론트: 거래일·24시간 표시, `formatQty`(소수 8자리), 주간 판단 패널(손절 없음 안내 상시), 비중 한도 설정, 장중 시각·종목 선정 설정 제거, 시간대 막대 24시간, 마켓 이름(비트코인·이더리움)
 - 브라우저 확인은 못 했다 (로컬에 엔진 DB 가 없다) — P5 운영 전환 뒤 실제 화면으로 확인한다
 
-### P5 운영 전환 (사용자가 실행하는 부분이 있다)
-- **feat/trader → main 반영** (P4 백엔드·화면이 이때 배포된다). 엔진 배포·DB 전환과 순서를 맞춘다
-- 새 DB `trader_crypto`·최소 권한 계정 SQL 작성 (`trader/db/` — **실행은 사용자**)
-- `server/trader.env.example` 코인용 (`TRADER_FEED=upbit`, `TRADER_PACE=realtime`, `TRADER_SYMBOLS=KRW-BTC,KRW-ETH`, `TRADER_BACKEND_BASE_URL=http://pskhome-be-1:8080`, 수수료 0.0005, 세율 0, `TRADER_STRATEGIES=c2_momentum,c1_trend,c3_vol`, 그림자 `c1_trend,c3_vol`, 비중 한도 0.5·1, 1회·종목 한도 ≥ 칸 크기)
-- `server/docker-compose-trader.yaml` 의 `TRADER_FEED: stocksim`·`TRADER_STOCKSIM_BASE_URL` 정리
-- 주식 엔진 정지·코인 엔진 배포는 **사용자**가 한다 (GitHub Actions "Trader Engine" workflow_dispatch `deploy`)
-- 백엔드 `TRADER_DATABASE_URL` 을 새 DB 로 (사용자)
+### P5 운영 전환 — 코드 준비 완료 (2026-12-01), 서버 작업은 사용자
+- 사용자 결정 (2026-12-01, "권장안대로 시작"): **기존 계정 3개 그대로 + `trader_crypto` 권한만 추가**, **준비되는 대로 바로 켠다** (첫 판단은 이번 주 늦은 판단)
+- 첫 운영 설정 (승인): 시작 현금 1,000만 · 수수료 0.05%/0.05% · 세율 0 · 슬리피지 10bp · 1회 주문·종목 보유 한도 600만 · 비중 0.5/1 · 하루 손실 50만 · 1분봉 매수 금액 100만
+- 준비한 것: `trader/db/create_crypto_db.sql`·`grant_web_control_crypto.sql`, `server/trader.env.example`(코인용), `server/docker-compose-trader.yaml`(feed=upbit, 백엔드 주소),
+  `server/docker-compose-be.yaml`(대시보드 DB `/trader_crypto`), `trader/tests/test_server_env_example.py`(예시가 엔진 검증을 통과하는지)
+- **서버 순서는 `trader/README.md` "코인 운영 전환 (P5)" 표** (① SQL → ② trader.env → ③ main 반영 → ④ 엔진 배포 → ⑤ 화면 권한 SQL → ⑥ 확인)
+- 엔진 배포 워크플로는 **main 에서만** 이미지를 빌드·배포한다 (build 의 `github.ref == refs/heads/main`). 그래서 main 반영이 엔진 배포보다 먼저다
 
 ### 이후
 - 가상매매 몇 주 → 실계좌 조건 (`trader/CLAUDE.md` "이후 단계"). 업비트 API 키는 사용자가 **출금 권한 없이**·허용 IP 지정으로 발급

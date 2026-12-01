@@ -213,7 +213,7 @@ Express 5 + TypeScript(NodeNext ESM) 앱. 모듈:
 ### 자동매매 (`trader/` + `/trader` 화면)
 
 본인 전용. **사이트 메뉴·프로젝트 목록에 노출하지 않는다.** 저장소가 공개이므로 보호는 로그인으로 한다.
-- `trader/` — Python 엔진 (코인 전환 중). 시세 → 전략 → 위험 관리 → 주문 게이트웨이 → Broker(PaperBroker). 운영 MySQL 의 전용 DB(주식 시절 `trader`, 코인은 새 DB 예정) + 최소 권한 계정.
+- `trader/` — Python 엔진 (코인 전환 중). 시세 → 전략 → 위험 관리 → 주문 게이트웨이 → Broker(PaperBroker). 운영 MySQL 의 전용 DB(코인 `trader_crypto`, 주식 시절 `trader` 는 보존) + 최소 권한 계정.
   운영 compose 는 `server/docker-compose-trader.yaml`(엔진만, 포트 없음, `server/trader.env`). 서버 배포는 수동(workflow_dispatch).
 - 백엔드 `modules/trader` — `/api/trader/**` 본인 ID/비밀번호 + 2단계 인증(Google Authenticator, `TRADER_TOTP_SECRET`) 로그인 (Google 로그인과 별개).
 - 프론트 `/trader` — 로그인 게이트 + 대시보드(상태 바·핵심 숫자·주간 판단·종목 차트·지표·낙폭·전략·보유/주문·활동 로그·리스크) + 설정. 화면 전체 폭을 쓴다.

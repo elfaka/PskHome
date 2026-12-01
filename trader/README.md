@@ -97,7 +97,8 @@ uv run ruff check . ; uv run ruff format --check . ; uv run mypy
 
 ## DB 설정 (운영)
 
-운영 MySQL(`pskhome-db-1`, 8.0.46)을 같이 쓰되 **전용 DB `trader` 와 최소 권한 계정**만 쓴다. 다른 DB·컨테이너·볼륨은 건드리지 않는다.
+운영 MySQL(`pskhome-db-1`, 8.0.46)을 같이 쓰되 **전용 DB 와 최소 권한 계정**만 쓴다. 다른 DB·컨테이너·볼륨은 건드리지 않는다.
+코인 엔진(P5)의 DB 는 `trader_crypto` 다 (아래 "코인 운영 전환"). 처음 계정을 만들 때(주식 시절)는 아래 순서였다.
 
 1. `db/create_users.sql` 의 `<...>` 비밀번호 3개를 서로 다른 긴 임의 문자열로 바꾼다.
 2. 서버에서 **직접** 실행한다.
@@ -113,6 +114,25 @@ uv run ruff check . ; uv run ruff format --check . ; uv run mypy
    `172.26.%` 는 Docker 네트워크 `traefik`(172.26.0.0/16)이다. 3306 이 호스트에 열려 있어도 이 계정들은 밖에서 못 붙는다.
 3. 서버에 `server/trader.env` 를 만든다 (`server/trader.env.example` 참고). git 에 올리지 않는다.
    수수료·한도 같은 운영 설정은 엔진이 처음 기동할 때 한 번 DB 로 옮기고, 그 뒤로는 `/trader` → 설정에서 바꾼다 (trader.env 의 같은 값은 무시된다).
+
+## 코인 운영 전환 (P5) — 서버에서 하는 순서
+
+코인 엔진은 새 DB `trader_crypto` 를 쓴다. 계정 3개와 비밀번호는 그대로이고 권한만 더한다 (사용자 결정 2026-12-01).
+주식 시절 DB `trader` 와 그 권한은 보존만 한다. **아래 ①·②·④·⑤·⑥ 은 사용자가 한다.**
+
+| 순서 | 어디서 | 할 일 |
+|---|---|---|
+| ① | 서버 | `docker exec -i pskhome-db-1 mysql -uroot -p < trader/db/create_crypto_db.sql` — 새 DB + 권한 (지금 도는 것에 영향 없음) |
+| ② | 서버 `server/` | `cp trader.env trader.env.stock-backup` 후 `trader.env` 를 `trader.env.example`(코인용) 대로 고친다. 비밀번호는 그대로, DB 이름만 `/trader_crypto`. 주식 시절 키(UNIVERSE·ENTRY_CUTOFF·EOD_EXIT)는 지운다 |
+| ③ | 저장소 | `feat/trader` → `main` 반영 (사용자 승인 후). 백엔드·프론트가 자동 배포되고 대시보드는 `trader_crypto` 를 읽는다 — ④ 가 끝날 때까지 몇 분 동안 오류가 보인다 |
+| ④ | GitHub Actions | "Trader Engine" → Run workflow (**main**) → `deploy` 체크. 테스트 → 이미지 → `trader_crypto` 마이그레이션 → 주식 엔진 컨테이너를 코인 엔진으로 바꿔 띄운다 |
+| ⑤ | 서버 | `docker exec -i pskhome-db-1 mysql -uroot -p < trader/db/grant_web_control_crypto.sql` — 화면 조작(긴급 정지·설정) 권한. 테이블이 생긴 뒤에만 된다 |
+| ⑥ | `/trader` | 엔진 "실행 중"·BTC/ETH 시세·주간 판단 패널 확인. `docker logs --tail 100 pskhome-trader-1` |
+
+- 엔진은 처음 뜰 때 `trader.env` 의 운영 설정을 `trader_crypto` 로 한 번 옮긴다 (`SETTINGS_SEEDED`). 그 뒤로는 화면에서 바꾼다.
+- **켜면 바로 이번 주 판단을 한다** — 같은 주 안에서 늦게 켜진 것이라 "늦은 판단"으로 표시되고, C2 목표가 보유면 곧바로 종목 칸만큼 산다 (가상).
+- 문제가 있으면 엔진만 멈춘다: `docker compose -f docker-compose-trader.yaml stop engine` (또는 화면·CLI 긴급 정지).
+  가상매매라 주식 엔진으로 되돌리지는 않는다. 주식 DB·`trader.env.stock-backup`·`archive/stock-trader` 브랜치는 남아 있다.
 
 ## 마이그레이션
 
