@@ -165,9 +165,12 @@ jobs:
             docker compose -f docker-compose-trader.yaml --profile migrate run --rm migrate
             docker compose -f docker-compose-trader.yaml up -d engine
             docker logout ghcr.io
-            sleep 5
-            docker logs --tail 50 pskhome-trader-1
+            # 기동 직후 죽고 재시작을 반복해도 5초 시점에는 running 으로 보인다 (2026-12-01 numpy 누락 때 놓쳤다).
+            # 30초 기다린 뒤 재시작 횟수가 0 이고 running 인지 본다
+            sleep 30
+            docker logs --tail 80 pskhome-trader-1
             test "$(docker inspect -f '{{.State.Status}}' pskhome-trader-1)" = running
+            test "$(docker inspect -f '{{.RestartCount}}' pskhome-trader-1)" = 0
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GHCR_USER: ${{ github.actor }}

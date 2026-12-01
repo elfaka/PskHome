@@ -112,6 +112,7 @@ P4·P5 준비는 main 에 반영됐다 (2026-12-01 16:44·16:52 — 아래 Stop 
 - 준비한 것: `trader/db/create_crypto_db.sql`·`grant_web_control_crypto.sql`, `server/trader.env.example`(코인용), `server/docker-compose-trader.yaml`(feed=upbit, 백엔드 주소),
   `server/docker-compose-be.yaml`(대시보드 DB `/trader_crypto`), `trader/tests/test_server_env_example.py`(예시가 엔진 검증을 통과하는지)
 - **서버 순서는 `trader/README.md` "코인 운영 전환 (P5)" 표** (① SQL → ② trader.env → ③ main 반영 → ④ 엔진 배포 → ⑤ 화면 권한 SQL → ⑥ 확인)
+- 2026-12-01 첫 배포 뒤 엔진이 기동하자마자 죽었다 (numpy 가 운영 의존성에 없어 ImportError → 재시작 반복, 상태 신호 없음). numpy 를 운영 의존성으로 옮기고 `tests/test_runtime_deps.py`·배포 검사(30초 뒤 RestartCount 0) 추가 — 다시 배포해야 한다
 - 엔진 배포 워크플로는 **main 에서만** 이미지를 빌드·배포한다 (build 의 `github.ref == refs/heads/main`). 그래서 main 반영이 엔진 배포보다 먼저다
 
 ### 이후
