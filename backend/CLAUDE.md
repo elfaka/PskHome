@@ -217,7 +217,7 @@ Google Cloud Console 의 "승인된 리디렉션 URI" 와 묶여 있어서 마�
   운영은 Cloudflare → traefik 을 거쳐 Host 가 그대로 오지 않을 수 있다 (요청 주소만 비교하면 운영에서 step-up·조작이 전부 403 이었다).
   막히면 `[trader] BAD_ORIGIN {...}` 로그에 Origin·Host·X-Forwarded-*·Content-Type 이 남는다.
 - **조회 API** (`traderStatus.service.ts`): `status`(상태 신호·킬스위치·스위치·설정·알림) · `equity`(일별 추이 + MDD, SQL 창 함수) ·
-  `strategies`(오늘 집계·최근 판단 40개) · `activity`(체결·주문 실패·위험 이벤트를 시간순으로).
+  `strategies`(오늘 집계·최근 판단 40개) · `activity`(체결·주문 실패·위험 이벤트·**주간 판단**을 시간순으로 — 주간 판단은 거래가 없어도 C2 판단마다 한 줄, 같은 주 그림자 C1·C3 목표를 덧붙인다, `source/category = decision`).
   활동 항목은 `category`·한글 `title`·`detail`·`code`(위험 관리 거부)·`strategyId`·`by`·`diff`(설정 키·전·후)·`groupKey`(연달아 같은 내용 묶기)를 준다 (`describeEvent`).
   새 위험 이벤트 종류를 엔진에 추가하면 `describeEvent` 에 한글 설명을 넣는다. `decisions` 는 점수 항목(`parts`)·이동평균(`ma`)·무효 조건(`invalidation`)도 준다.
   **코인(업비트 원화, P4)**: 24시간 시장이라 장 구간이 없다. 시세 끊김 경고(`QUOTE_STALE`)는 엔진이 도는 동안 언제든 1분 넘게 시세가 없으면 낸다.

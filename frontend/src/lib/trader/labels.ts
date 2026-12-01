@@ -165,6 +165,7 @@ export function reasonKo(reason: string | null | undefined): string {
 // ── 활동 종류 ────────────────────────────────────────────────────────────────
 
 export const CATEGORY_LABEL: Record<string, string> = {
+  decision: "판단",
   trade: "체결",
   order: "주문",
   risk: "위험 관리",

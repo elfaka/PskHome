@@ -261,3 +261,36 @@ describe("coin engine events", () => {
     expect(q?.sql).not.toContain("+09:00");
   });
 });
+
+describe("weekly decisions in the activity log", () => {
+  it("shows each C2 weekly decision with the trade outcome and the shadow targets", async () => {
+    db.answer = (sql) =>
+      sql.includes("FROM strategy_decisions WHERE strategy_id IN")
+        ? [
+            // 최신부터 (C2·C1·C3 × BTC, C2 × ETH)
+            { id: 6, ts: "2026-12-01 08:50:01.000000", strategy_id: "c3_vol", symbol: "KRW-BTC", action: "HOLD", reason: "", risk_result: "SHADOW", risk_reason: null, late: "true", week: "2026-11-30", target_pct: "97", ret_pct: null },
+            { id: 5, ts: "2026-12-01 08:50:01.000000", strategy_id: "c1_trend", symbol: "KRW-BTC", action: "HOLD", reason: "", risk_result: "SHADOW", risk_reason: null, late: "true", week: "2026-11-30", target_pct: "0", ret_pct: null },
+            { id: 4, ts: "2026-12-01 08:50:01.000000", strategy_id: "c2_momentum", symbol: "KRW-ETH", action: "BUY", reason: "", risk_result: "REJECTED", risk_reason: "DAILY_LOSS_LIMIT: 하루 손실 한도 도달", late: "false", week: "2026-11-30", target_pct: "100", ret_pct: "6.10" },
+            { id: 3, ts: "2026-12-01 08:50:00.000000", strategy_id: "c2_momentum", symbol: "KRW-BTC", action: "HOLD", reason: "", risk_result: null, risk_reason: null, late: "true", week: "2026-11-30", target_pct: "0", ret_pct: "-22.31" },
+          ]
+        : [];
+    const items = await svc.listActivity("paper-default", 10);
+    expect(items.map((a) => a.id)).toEqual(["decision-4", "decision-3"]); // 그림자는 따로 줄을 만들지 않는다
+    const btc = items[1];
+    expect(btc).toMatchObject({
+      source: "decision",
+      category: "decision",
+      level: "info",
+      symbol: "KRW-BTC",
+      strategyId: "c2_momentum",
+      title: "주간 판단 — 현금 (2026-11-30 주)",
+    });
+    expect(btc.detail).toBe(
+      "28일 수익률 −22.31% · 거래 없음 (목표와 지금 비중이 같거나 차이가 작음) · 그림자 C1 0% · C3 97% · 늦은 판단 (엔진이 월요일 09:00 에 꺼져 있었음)"
+    );
+    expect(items[0]).toMatchObject({ level: "warn", title: "주간 판단 — 보유 (2026-11-30 주)" });
+    expect(items[0].detail).toContain("+6.10% · 매수 시도 — 위험 관리가 막음 (DAILY_LOSS_LIMIT: 하루 손실 한도 도달) · 5분 뒤 다시");
+    const q = db.queries.find((x) => x.sql.includes("FROM strategy_decisions WHERE strategy_id IN"));
+    expect(q?.params).toEqual(["c2_momentum", "c1_trend", "c3_vol", 30]);
+  });
+});

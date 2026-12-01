@@ -210,13 +210,13 @@ export interface TraderStrategyRow {
   recent: TraderStrategyTick[];
 }
 
-export type TraderActivityCategory = "trade" | "order" | "risk" | "control" | "settings" | "system" | "data";
+export type TraderActivityCategory = "decision" | "trade" | "order" | "risk" | "control" | "settings" | "system" | "data";
 
 export interface TraderActivity {
   id: string;
   ts: string | null;
   level: "error" | "warn" | "info";
-  source: "fill" | "order" | "event";
+  source: "fill" | "order" | "event" | "decision";
   kind: string;
   symbol: string | null;
   /** 체결·주문·위험 관리·조작·설정·종목·시스템·데이터 */

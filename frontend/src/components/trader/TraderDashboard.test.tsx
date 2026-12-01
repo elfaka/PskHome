@@ -297,6 +297,18 @@ describe("TraderDashboard", () => {
     expect(within(log).getAllByText("위험 관리가 주문을 막음 — 손익비 부족")).toHaveLength(2);
   });
 
+  it("shows weekly decisions in the activity log even when nothing was traded, and filters them", async () => {
+    const { user } = renderDashboard();
+    await openTab(user, "활동 로그");
+    const log = await screen.findByRole("region", { name: "활동 로그" });
+    expect(await within(log).findByText("주간 판단 — 현금 (2026-11-23 주)")).toBeInTheDocument();
+    expect(within(log).getByText(/거래 없음 .* 그림자 C1 0% · C3 97%/)).toBeInTheDocument();
+    // "판단" 종류만 거르면 주간 판단만 남는다
+    await user.click(within(log).getByRole("button", { name: "판단" }));
+    expect(within(log).getByText("주간 판단 — 현금 (2026-11-23 주)")).toBeInTheDocument();
+    expect(within(log).queryByText("매수 체결")).not.toBeInTheDocument();
+  });
+
   it("keeps decisions and signal performance on their own tab", async () => {
     const { user } = renderDashboard();
     await openTab(user, "판단·성과");

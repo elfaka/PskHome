@@ -335,6 +335,7 @@ export function PerformanceChart({ list }: { list: TraderPerformanceRow[] }) {
 
 /** 종류 색은 종류마다 고정 (상위 4개 + 그 밖) */
 const CATEGORY_TONE: Record<string, Tone> = {
+  decision: SERIES[2],
   trade: SERIES[0],
   order: SERIES[1],
   risk: SERIES[2],

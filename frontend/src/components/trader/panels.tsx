@@ -830,6 +830,7 @@ function PerformanceSection({ rows, error }: { rows: TraderPerformanceRow[] | nu
 const LEVEL_TEXT: Record<TraderActivity["level"], string> = { error: "오류", warn: "경고", info: "정보" };
 const LEVEL_DOT: Record<TraderActivity["level"], string> = { error: "bg-danger", warn: "bg-warning", info: "bg-fg-subtle" };
 const CATEGORY_TONE: Record<string, BadgeTone> = {
+  decision: "accent",
   trade: "success",
   order: "neutral",
   risk: "warning",
@@ -968,7 +969,7 @@ export function ActivityList({ items, compact = false, grouped = true }: { items
   );
 }
 
-const CATEGORY_FILTERS = ["trade", "order", "risk", "control", "settings", "system", "data"] as const;
+const CATEGORY_FILTERS = ["decision", "trade", "order", "risk", "control", "settings", "system", "data"] as const;
 
 export function ActivityPanel() {
   const [level, setLevel] = useState<"all" | TraderActivity["level"]>("all");

@@ -217,6 +217,12 @@ const act = (a: Record<string, unknown>) => ({
 
 export const mockTraderActivity = [
   act({
+    id: "decision-13", ts: "2026-11-26T00:50:00.000Z", level: "info", source: "decision", kind: "WEEKLY_DECISION", symbol: "KRW-ETH",
+    category: "decision", title: "주간 판단 — 현금 (2026-11-23 주)", strategyId: "c2_momentum", by: "engine",
+    detail: "28일 수익률 −4.00% · 거래 없음 (목표와 지금 비중이 같거나 차이가 작음) · 그림자 C1 0% · C3 97%",
+    message: "주간 판단 — 현금 (2026-11-23 주)",
+  }),
+  act({
     id: "event-3", ts: "2026-11-26T00:42:00.000Z", level: "warn", source: "event", kind: "ORDER_REJECTED", symbol: "005930",
     category: "risk", title: "위험 관리가 주문을 막음", code: "LOW_RISK_REWARD", detail: "비용 차감 손익비 0.92 < 1.5",
     groupKey: "ORDER_REJECTED:LOW_RISK_REWARD:005930", message: "위험 관리가 주문을 막음 · 비용 차감 손익비 0.92 < 1.5",

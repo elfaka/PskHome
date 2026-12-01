@@ -263,13 +263,14 @@ export interface TraderStrategyRow {
   recent: { ts: string | null; symbol: string; action: string; riskResult: string | null }[];
 }
 
-export type TraderActivityCategory = "trade" | "order" | "risk" | "control" | "settings" | "system" | "data";
+export type TraderActivityCategory = "decision" | "trade" | "order" | "risk" | "control" | "settings" | "system" | "data";
 
 export interface TraderActivity {
   id: string;
   ts: string | null;
   level: "error" | "warn" | "info";
-  source: "fill" | "order" | "event";
+  /** decision = 주간 판단 (거래가 없어도 한 줄 — 백엔드가 판단 기록에서 만든다) */
+  source: "fill" | "order" | "event" | "decision";
   kind: string;
   symbol: string | null;
   /** 아래는 새 백엔드가 준다 (옛 백엔드면 message 만) */
