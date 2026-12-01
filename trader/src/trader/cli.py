@@ -10,6 +10,7 @@ trader swing backtest --commission-buy ... 일봉 며칠 보유 백테스트, �
 trader swing portfolio --commission-buy ... 정해진 자금·동시 보유 한도로 계좌 시뮬레이션 (data/swing/portfolio-<시각>/)
 trader swing breadth --commission-buy ... 시장 폭(과매도 종목 비율) 기준 지수 매수 검증 (data/swing/breadth-<시각>/)
 trader swing trend --commission-buy ... 코스피200 ETF 월말 200일선 추세 전략 vs 단순 보유 (data/swing/trend-<시각>/)
+trader swing factors --commission-buy ... 가격 팩터 4개 월별 5분위 검증 (data/swing/factors-<시각>/)
 
 운영 설정(수수료·한도 등)은 DB 에 있다 — halt/resume/status 는 trader.env 의 DB 접속 정보만으로 동작한다.
 """
@@ -379,6 +380,52 @@ def cmd_swing_breadth(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_swing_factors(args: argparse.Namespace) -> int:
+    from datetime import date
+    from decimal import Decimal
+    from pathlib import Path
+
+    from trader.clock import SystemClock, kst_trade_date
+    from trader.ml.labels import LabelParams
+    from trader.swing.backtest import load_series
+    from trader.swing.daily import read_daily
+    from trader.swing.factors import run_factors, save
+
+    p = LabelParams(
+        commission_buy=Decimal(args.commission_buy),
+        commission_sell=Decimal(args.commission_sell),
+        sell_tax=Decimal(args.sell_tax),
+        slippage_bps=Decimal(args.slippage_bps),
+    )
+    etf_path = Path(args.etf_file)
+    if not etf_path.exists():
+        print(
+            f"ETF 일봉 파일이 없다: {etf_path} (trader ml collect --interval 1d --symbols 069500 --out data/etf)"
+        )
+        return 1
+    end_before = None if args.include_today else int(kst_trade_date(SystemClock().now()).strftime("%Y%m%d"))
+    try:
+        series, _ = load_series(Path(args.data), [], etf_path)
+        print(f"일봉 {len(series)}종목 읽음")
+        r = run_factors(
+            series,
+            read_daily(etf_path, etf_path.stem),
+            p,
+            slips=(float(args.slippage_bps), float(args.stress_slippage_bps)),
+            start=int(date.fromisoformat(args.start).strftime("%Y%m%d")),
+            universe_top=args.universe_top,
+            end_before=end_before,
+            progress=print,
+        )
+    except ValueError as e:
+        print(f"검증하지 않음: {e}")
+        return 1
+    d = save(Path(args.out), r)
+    print(f"보고서: {d}")
+    print((d / "report.md").read_text(encoding="utf-8"))
+    return 0
+
+
 def cmd_swing_trend(args: argparse.Namespace) -> int:
     from decimal import Decimal
     from pathlib import Path
@@ -593,6 +640,18 @@ def main(argv: list[str] | None = None) -> int:
     tr.add_argument("--capital", default="10000000", help="시작 자금 (원)")
     tr.add_argument("--include-today", action="store_true", help="오늘 봉도 쓴다 (장 마감 뒤에 받았을 때만)")
     tr.add_argument("--out", default="data/swing")
+    fa = sw.add_parser("factors", help="F-1 가격 팩터 4개 월별 5분위 검증 (정의·통과 기준 고정)")
+    fa.add_argument("--data", default="data/daily", help="종목 일봉 디렉터리 (stocks/*.csv)")
+    fa.add_argument("--etf-file", default="data/etf/stocks/069500.csv", help="비교용 코스피200 ETF 일봉 CSV")
+    fa.add_argument("--commission-buy", required=True, help="매수 수수료율 (예: 0.00015)")
+    fa.add_argument("--commission-sell", required=True, help="매도 수수료율")
+    fa.add_argument("--sell-tax", required=True, help="매도 거래세율 (예: 0.002)")
+    fa.add_argument("--slippage-bps", required=True, help="슬리피지 (편도 bp)")
+    fa.add_argument("--stress-slippage-bps", default="20", help="합격 판단에 쓰는 슬리피지")
+    fa.add_argument("--universe-top", type=int, default=300, help="거래대금 상위 N종목")
+    fa.add_argument("--start", default="2003-01-01", help="첫 리밸런싱 이후 날짜")
+    fa.add_argument("--include-today", action="store_true", help="오늘 봉도 쓴다 (장 마감 뒤에 받았을 때만)")
+    fa.add_argument("--out", default="data/swing")
     args = p.parse_args(argv)
 
     if args.cmd in ("swing", "ml") and isinstance(sys.stdout, io.TextIOWrapper):
@@ -606,6 +665,8 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_swing_breadth(args)
         if args.swing_cmd == "trend":
             return cmd_swing_trend(args)
+        if args.swing_cmd == "factors":
+            return cmd_swing_factors(args)
         return cmd_swing_backtest(args)
     if args.cmd == "ml":
         setup_logging("INFO", json_output=False, secrets=[])
