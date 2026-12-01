@@ -100,7 +100,9 @@ async def test_db_settings_win_over_env_and_apply_live(mysql_url: str, db_engine
     assert eng.risk.limits.slippage_bps == 6
     with db_engine.connect() as c:
         worst = c.execute(text("SELECT MAX(qty * price) FROM fills WHERE side='BUY'")).scalar()
-    assert worst is not None and worst <= 501000
+    # 수량은 봉 종가로 정하고 체결은 다음 시세의 매도 호가 + 슬리피지라 몇 틱(합성 시세 한 틱 = 0.1%)만큼 더 들 수 있다.
+    # 보려는 것은 50만 원 기준으로 샀다는 것 (100만 원이 아니다)
+    assert worst is not None and 490_000 <= worst <= 510_000
     assert not events(db_engine, "SETTINGS_SEEDED")
 
     # 화면이 새 버전을 쓰면 다음 확인 때 적용된다
