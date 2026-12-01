@@ -94,7 +94,6 @@ export function resetMarketDataCache(): void {
   priceLimitCache.clear();
   flowCache.clear();
   recentDailyCache.clear();
-  sharesCache.clear();
   universe = null;
   universeLoading = null;
 }
@@ -205,39 +204,6 @@ export async function getQuotesWithChange(rawSymbols: string[]): Promise<QuoteWi
       return { ...q, prevClose, change, changeRate: change != null && prevClose ? change / prevClose : null };
     })
   );
-}
-
-export interface SharesItem {
-  symbol: string;
-  name: string;
-  market: string;
-  securityType: string;
-  status: string;
-  /** 발행주식수 (decimal 문자열, 토스 값 그대로) */
-  sharesOutstanding: string;
-}
-
-const sharesCache = new TtlCache<{ stocks: SharesItem[]; missing: string[] }>(DAY_MS);
-
-/**
- * 발행주식수·시장 구분 여러 종목 (최대 200개, 토스 종목 정보 한 번) — 자동매매 3a 검증의 근사 시가총액용.
- * 같은 묶음은 하루 캐시한다 (수집기는 2,500여 종목을 200개씩 13번 부른다).
- */
-export function getShares(rawSymbols: string[]): Promise<{ stocks: SharesItem[]; missing: string[] }> {
-  const symbols = normalizeSymbols(rawSymbols).sort();
-  return sharesCache.get(symbols.join(","), async () => {
-    const found = await getTossClient().getStocks(symbols);
-    const stocks = found.map((s) => ({
-      symbol: s.symbol,
-      name: s.name,
-      market: s.market,
-      securityType: s.securityType,
-      status: s.status,
-      sharesOutstanding: s.sharesOutstanding,
-    }));
-    const got = new Set(stocks.map((s) => s.symbol));
-    return { stocks, missing: symbols.filter((s) => !got.has(s)) };
-  });
 }
 
 export async function getStock(rawSymbol: string): Promise<TossStock> {
@@ -430,12 +396,6 @@ async function getUniverse(): Promise<ListedStockItem[]> {
     });
 
   return universeLoading;
-}
-
-/** 코스피·코스닥 상장 종목 전체 (하루 캐시, 토스 목록 그대로) — 자동매매 스윙 검증의 종목군 수집용 */
-export async function listStocks(): Promise<{ count: number; stocks: ListedStockItem[] }> {
-  const stocks = await getUniverse();
-  return { count: stocks.length, stocks };
 }
 
 /** 종목코드 → 종목명 (국내 종목 목록 기준). 목록에 없는 코드는 빠진다. */

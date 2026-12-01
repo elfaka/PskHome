@@ -3,9 +3,6 @@ import { z } from "zod";
 
 import { HttpError } from "../../lib/httpError.js";
 import { getAnalysis } from "./analysis.service.js";
-import { getCryptoHistory } from "./cryptoHistory.service.js";
-import { getInvestorHistory, getShortSellingHistory } from "./flowHistory.service.js";
-import { getIndexHistory, getStockHistory } from "./history.service.js";
 import { getIntradayFlows, getInvestorRankings, parseRankingInvestor } from "./investorFlow.service.js";
 import { getIndexChart, getMarketInvestors, getMarketOverview } from "./market.service.js";
 import * as marketData from "./marketData.service.js";
@@ -42,22 +39,6 @@ function parseTimeframe(raw: unknown): Timeframe {
 }
 
 // 종목 검색 (이름 또는 코드)
-// 코스피·코스닥 상장 종목 전체 (하루 캐시) — 자동매매 스윙 검증의 종목군 수집용
-stockSimRouter.get("/stocksim/universe", async (_req, res) => {
-  res.json(await marketData.listStocks());
-});
-
-// 코인 원화 일봉 과거 기록 한 페이지 (KRW-BTC·KRW-ETH, 업비트 공개 시세) — 자동매매 코인 시험 수집용. to=ISO 이전 최대 200개, nextTo 로 이어 받는다
-stockSimRouter.get("/stocksim/crypto/:market/history", async (req, res) => {
-  res.json(await getCryptoHistory(req.params.market, req.query.to));
-});
-
-// 발행주식수·시장 구분 여러 종목 (symbols=005930,000660 최대 200개, 하루 캐시) — 자동매매 근사 시가총액 수집용
-stockSimRouter.get("/stocksim/shares", async (req, res) => {
-  const raw = typeof req.query.symbols === "string" ? req.query.symbols : "";
-  res.json(await marketData.getShares(raw.split(",")));
-});
-
 stockSimRouter.get("/stocksim/search", async (req, res) => {
   const q = typeof req.query.q === "string" ? req.query.q : "";
   res.json(await marketData.searchStocks(q));
@@ -75,11 +56,6 @@ stockSimRouter.get("/stocksim/chart/:symbol", async (req, res) => {
   res.json(await marketData.getChart(req.params.symbol, parseTimeframe(req.query.timeframe)));
 });
 
-// 1분봉·일봉(interval=1m|1d, 기본 1m) 과거 기록 한 페이지 (자동매매 학습 데이터 수집용) — before=ISO 이전 봉 최대 200개, 값은 문자열, nextBefore 로 이어 받는다
-stockSimRouter.get("/stocksim/history/:symbol", async (req, res) => {
-  res.json(await getStockHistory(req.params.symbol, req.query.before, req.query.interval));
-});
-
 // 종목 개요 — 현재가·시고저·52주·상하한가·시가총액·재무 지표
 stockSimRouter.get("/stocksim/stocks/:symbol/overview", async (req, res) => {
   res.json(await getOverview(req.params.symbol));
@@ -93,15 +69,6 @@ stockSimRouter.get("/stocksim/stocks/:symbol/analysis", async (req, res) => {
 // 최근 60거래일 투자자별 순매수·공매도 비중 (최신순)
 stockSimRouter.get("/stocksim/stocks/:symbol/investors", async (req, res) => {
   res.json(await marketData.getInvestorFlows(req.params.symbol));
-});
-
-// 투자자 동향·공매도 일별 과거 기록 한 페이지 (자동매매 팩터 검증 수집용) — until=YYYY-MM-DD 까지 최대 100일, 오래된 것부터, nextUntil 로 이어 받는다
-stockSimRouter.get("/stocksim/stocks/:symbol/investors/history", async (req, res) => {
-  res.json(await getInvestorHistory(req.params.symbol, req.query.until));
-});
-
-stockSimRouter.get("/stocksim/stocks/:symbol/short-selling/history", async (req, res) => {
-  res.json(await getShortSellingHistory(req.params.symbol, req.query.until));
 });
 
 // 오늘 외국인·기관 순매수 흐름 (서버가 모은 장중 잠정치 스냅샷)
@@ -120,11 +87,6 @@ stockSimRouter.get("/stocksim/market", async (_req, res) => {
 });
 
 // 지수 차트 (KOSPI · KOSDAQ · VIX) — 종목 차트와 같은 형태. VIX 는 일·주·월봉만
-// 지수(코스피·코스닥) 1분봉·일봉 과거 기록 한 페이지 — 위 종목 기록과 같은 형식
-stockSimRouter.get("/stocksim/market/:symbol/history", async (req, res) => {
-  res.json(await getIndexHistory(req.params.symbol, req.query.before, req.query.interval));
-});
-
 stockSimRouter.get("/stocksim/market/:symbol/chart", async (req, res) => {
   res.json(await getIndexChart(req.params.symbol, parseTimeframe(req.query.timeframe)));
 });

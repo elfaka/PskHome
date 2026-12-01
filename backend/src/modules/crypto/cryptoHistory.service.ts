@@ -1,6 +1,5 @@
 import { HttpError } from "../../lib/httpError.js";
 import { TtlCache } from "../../lib/ttlCache.js";
-import { parseBefore, type HistoryCandle } from "./history.service.js";
 import { getUpbitClient, type UpbitDayCandle } from "./upbit/upbitClient.js";
 
 /**
@@ -12,6 +11,26 @@ import { getUpbitClient, type UpbitDayCandle } from "./upbit/upbitClient.js";
  * 업비트 시세 조회 한도(초당 10회)는 이 서버의 공인 IP 기준이다 → 호출 간격 `cryptoThrottle`(200ms).
  * 최신 페이지만 60초 캐시하고 과거 페이지는 남기지 않는다 (`TtlCache` 는 만료 항목을 지우지 않는다).
  */
+
+export interface HistoryCandle {
+  time: string;
+  open: string;
+  high: string;
+  low: string;
+  close: string;
+  volume: string;
+}
+
+const ISO_WITH_ZONE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,9})?)?(Z|[+-]\d{2}:\d{2})$/;
+
+/** `to` — 오프셋(또는 Z)이 있는 ISO 시각만. 없으면 최신 페이지 */
+export function parseTo(raw: unknown): string | undefined {
+  if (raw == null || raw === "") return undefined;
+  if (typeof raw !== "string" || !ISO_WITH_ZONE.test(raw) || Number.isNaN(Date.parse(raw))) {
+    throw HttpError.badRequest("to 는 오프셋이 있는 ISO 시각이어야 합니다 (예: 2026-11-27T00:00:00Z).", "INVALID_PARAM");
+  }
+  return raw;
+}
 
 export const CRYPTO_MARKETS = ["KRW-BTC", "KRW-ETH"] as const;
 export const CRYPTO_PAGE = 200;
@@ -71,7 +90,7 @@ function toCandle(c: UpbitDayCandle): HistoryCandle | null {
 /** 코인 원화 일봉 한 페이지 */
 export function getCryptoHistory(rawMarket: string, rawTo: unknown): Promise<CryptoHistoryPage> {
   const market = parseMarket(rawMarket);
-  const to = parseBefore(rawTo);
+  const to = parseTo(rawTo);
   const load = async (): Promise<CryptoHistoryPage> => {
     const raw = await throttled(() => getUpbitClient().getDayCandles(market, CRYPTO_PAGE, to));
     const candles = raw

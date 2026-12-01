@@ -64,10 +64,6 @@ async def test_strategy_off_blocks_new_buys_only(mysql_url: str, db_engine: Engi
         )
         > 0
     )
-    # 꺼지지 않은 그림자 전략은 그대로 기록된다
-    assert (
-        scalar(db_engine, "SELECT COUNT(*) FROM strategy_decisions WHERE strategy_id = 'intraday_score'") > 0
-    )
     assert eng.controls is not None and not eng.controls.enabled("ma_cross")
 
 
@@ -186,8 +182,8 @@ async def test_heartbeat_reports_state(mysql_url: str, db_engine: Engine) -> Non
     eng._heartbeat()
     hb = state(db_engine, HEARTBEAT_KEY)
     assert hb["mode"] == "paper" and hb["db_ok"] is True and hb["halted"] is False
-    assert set(hb["strategies"]) == {"ma_cross", "intraday_score"}
-    assert hb["strategies"]["intraday_score"]["shadow"] is True
+    assert set(hb["strategies"]) == {"ma_cross"}
+    assert hb["strategies"]["ma_cross"]["shadow"] is False
     assert "005930" in hb["last_quote_at"]
 
 
@@ -237,47 +233,3 @@ def test_env_values_read_a_real_env_file_with_other_keys(tmp_path: Path) -> None
         "eod_exit": "15:15",
         "entry_cutoff": "",
     }
-
-
-async def test_engine_switches_symbols_and_warms_new_ones(mysql_url: str, db_engine: Engine) -> None:
-    from datetime import timedelta
-
-    from trader.domain import Bar
-    from trader.universe import UNIVERSE_KEY
-
-    eng = build_engine(settings(mysql_url), db=db_engine, take_lock=False)
-    seen: list[list[str]] = []
-    eng._on_symbols = seen.append
-    # 지표 채우기는 정규장 봉만 쓴다 — 전날 10:00~10:49 KST (시계는 첫 거래일 09:00)
-    start = eng.clock.now() - timedelta(days=1) + timedelta(hours=1)
-
-    async def candles(sym: str) -> list[Bar]:
-        return [
-            Bar(
-                sym,
-                60,
-                start + timedelta(minutes=i),
-                Decimal(100 + i),
-                Decimal(102 + i),
-                Decimal(99 + i),
-                Decimal(101 + i),
-                Decimal(10),
-            )
-            for i in range(50)
-        ]
-
-    eng._candles = candles
-    # 고정 모드에서도 오늘 볼 종목을 기록한다
-    await eng._refresh_universe()
-    assert state(db_engine, UNIVERSE_KEY)["mode"] == "fixed"
-
-    await eng.set_symbols(["005930", "000660"])
-    assert eng.active == {"005930", "000660"} and seen == [["005930", "000660"]]
-    # 새 종목은 1분봉으로 지표가 채워져 있다 (과거 봉으로 판단·주문하지 않는다)
-    assert eng.indicators["000660"].last is not None and eng.indicators["000660"].last.atr14 is not None
-    assert scalar(db_engine, "SELECT COUNT(*) FROM strategy_decisions WHERE symbol = '000660'") == 0
-    assert state(db_engine, EFFECTIVE_KEY)["info"]["symbols"] == ["005930", "000660"]
-
-    eng.health.data_issues["000660"] = "봉 누락 3개"
-    await eng.set_symbols(["005930"])
-    assert eng.active == {"005930"} and "000660" not in eng.health.data_issues

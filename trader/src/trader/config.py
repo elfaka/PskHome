@@ -47,8 +47,8 @@ class Settings(BaseSettings):
     log_json: bool = True
 
     # ── 시세 ──────────────────────────────────────────────────────────────
-    # synthetic: 모의 생성, csv: 파일 재생, stocksim: 백엔드 stocksim 을 거친 토스 실시세(읽기 전용)
-    feed: Literal["synthetic", "csv", "stocksim"] = "synthetic"
+    # synthetic: 모의 생성, csv: 파일 재생 (업비트 실시세는 코인 전환 P2 에서 붙인다)
+    feed: Literal["synthetic", "csv"] = "synthetic"
     # fast: 시세 시각대로 가상 시계를 움직이며 기다리지 않는다 (재생)
     # realtime: 실제 시각으로 돈다 (synthetic 만 지원)
     pace: Literal["fast", "realtime"] = "fast"
@@ -61,12 +61,8 @@ class Settings(BaseSettings):
     # fast 모드에서 생성할 거래일 수 (realtime 은 무한)
     synthetic_days: int = Field(default=1, ge=1)
 
-    # stocksim 실시세 — 개발 PC 는 운영 공개 API, 운영 서버는 같은 네트워크의 백엔드
-    stocksim_base_url: str = "https://elfaka.kr"
-    stocksim_poll_seconds: Decimal = Field(default=Decimal(3), ge=1)
-    stocksim_context_seconds: Decimal = Field(default=Decimal(60), ge=10)
-    stocksim_poll_start: time = time(8, 55)
-    stocksim_poll_end: time = time(15, 35)
+    # 백엔드 공개 API — 개발 PC 는 운영 공개 주소, 운영 서버는 같은 네트워크의 백엔드
+    backend_base_url: str = "https://elfaka.kr"
 
     bar_interval_seconds: int = Field(default=60, ge=1)
     max_quote_age_seconds: int = Field(default=5, ge=1)
@@ -109,8 +105,8 @@ class Settings(BaseSettings):
 
     # ── 전략 ──────────────────────────────────────────────────────────────
     # 돌릴 전략과, 그중 주문하지 않고 신호·성과만 기록할 전략(그림자)
-    strategies: Annotated[list[str], NoDecode] = Field(default_factory=lambda: ["ma_cross", "intraday_score"])
-    shadow_strategies: Annotated[list[str], NoDecode] = Field(default_factory=lambda: ["intraday_score"])
+    strategies: Annotated[list[str], NoDecode] = Field(default_factory=lambda: ["ma_cross"])
+    shadow_strategies: Annotated[list[str], NoDecode] = Field(default_factory=list)
 
     # 이동평균 교차
     strategy_fast: int = Field(default=5, ge=1)
@@ -119,7 +115,7 @@ class Settings(BaseSettings):
     strategy_order_value: PosDecimal
 
     # ── 종목 선정 (운영 설정 — DB) ────────────────────────────────────────
-    # fixed: TRADER_SYMBOLS 고정 / auto: 외국인·기관 순매수 상위에서 매일 장 시작 전에 고른다 (feed=stocksim 만)
+    # fixed: TRADER_SYMBOLS 고정 (auto — 외국인·기관 순매수 자동 선정 — 는 코인 전환으로 없어졌다)
     universe_mode: Literal["fixed", "auto"] = "fixed"
     universe_max_symbols: int = Field(default=10, ge=1, le=10)
     # auto 에서 항상 포함할 종목 (순위와 무관)
@@ -164,9 +160,7 @@ class Settings(BaseSettings):
             raise ValueError("feed=csv 이면 TRADER_FEED_CSV_PATH 가 필요하다")
         if self.feed == "csv" and self.pace == "realtime":
             raise ValueError("csv 재생은 pace=fast 만 지원한다")
-        if self.feed == "stocksim" and self.pace != "realtime":
-            raise ValueError("feed=stocksim 은 pace=realtime 이어야 한다")
-        known = {"ma_cross", "intraday_score"}
+        known = {"ma_cross"}
         if not self.strategies or set(self.strategies) - known:
             raise ValueError(f"strategies 는 {sorted(known)} 중에서 고른다")
         if set(self.shadow_strategies) - set(self.strategies):
@@ -190,8 +184,9 @@ class Settings(BaseSettings):
                 )
         if self.entry_cutoff is not None and self.eod_exit is not None and self.entry_cutoff > self.eod_exit:
             raise ValueError("entry_cutoff 는 eod_exit 보다 늦을 수 없다")
-        if self.universe_mode == "auto" and self.feed != "stocksim":
-            raise ValueError("universe_mode=auto 는 feed=stocksim 에서만 쓸 수 있다 (순위 데이터가 필요하다)")
+        if self.universe_mode == "auto":
+            # 외국인·기관 순매수 자동 선정은 주식 전용이라 코인 전환(2026-12-01)으로 지웠다. 설정 키는 P4 화면 정리 때 뺀다
+            raise ValueError("universe_mode=auto 는 없어졌다 (fixed 만)")
         if len(self.universe_pinned) > self.universe_max_symbols:
             raise ValueError("항상 포함 종목 수가 universe_max_symbols 보다 많다")
         return self

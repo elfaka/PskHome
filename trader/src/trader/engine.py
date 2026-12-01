@@ -4,7 +4,7 @@
 - 시세 루프: 시세 1건을 끝까지 처리한 다음에 다음 시세를 받는다
 - 체결 루프: 브로커 실행 이벤트를 DB 에 반영한다. 실패하면 엔진을 멈춘다
 - 감시 루프: 단일 인스턴스 락, DB 헬스, 킬스위치, 화면 설정·전략 스위치를 주기적으로 확인하고 상태 신호를 남긴다
-- 맥락 루프: (stocksim 일 때) 지수·VIX·수급·상하한가를 받는다
+- 맥락 루프: 맥락 공급부가 있으면 돈다 (지금은 없음)
 
 전략
 - 주문하는 전략은 하나, 나머지는 그림자(신호·성과만 기록)
@@ -26,12 +26,10 @@ import asyncio
 import contextlib
 import logging
 from collections import defaultdict
-from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 
-from trader.breadth import BreadthRecorder
 from trader.broker.base import Broker, OrderNotFound
 from trader.broker.paper import PaperBroker
 from trader.clock import KST, Clock, SimClock, kst_trade_date, to_kst
@@ -51,7 +49,6 @@ from trader.risk.manager import RiskContext, RiskManager, equity
 from trader.storage.db import InstanceLock
 from trader.storage.store import TradingStore
 from trader.strategy.base import ORDER_ACTIONS, Decision, MarketView, PortfolioView, Strategy
-from trader.universe import UniverseController
 
 log = logging.getLogger(__name__)
 
@@ -109,10 +106,6 @@ class Engine:
         context: ContextProvider | None = None,
         controls: RuntimeControls | None = None,
         info: dict[str, object] | None = None,
-        universe: UniverseController | None = None,
-        on_symbols: Callable[[list[str]], None] | None = None,
-        candles: Callable[[str], Awaitable[list[Bar]]] | None = None,
-        breadth: BreadthRecorder | None = None,
     ) -> None:
         if sum(1 for s in strategies if not s.shadow) > 1:
             raise ValueError("주문하는 전략은 하나만 둘 수 있다")
@@ -133,14 +126,8 @@ class Engine:
         self.quotes: dict[str, Quote] = {}
         self.bars = BarAggregator(cfg.bar_interval_s)
         self.extra_bars = [BarAggregator(i) for i in cfg.extra_bar_intervals]
-        # 지금 시세·판단을 보는 종목 (자동 선정이면 바뀐다). 브로커 시세 구독이 이 set 을 그대로 참조한다
+        # 지금 시세·판단을 보는 종목. 브로커 시세 구독이 이 set 을 그대로 참조한다
         self.active: set[str] = set(cfg.symbols)
-        self.universe = universe
-        self._on_symbols = on_symbols
-        self._candles = candles
-        # 시장 폭 그림자 기록 (하루 한 번, 주문과 무관 — 감시 루프가 별도 작업으로 띄운다)
-        self.breadth = breadth
-        self._breadth_task: asyncio.Task[object] | None = None
         self.indicators: defaultdict[str, IndicatorBook] = defaultdict(IndicatorBook)
         self.positions: dict[str, Decimal] = {}
         self.protect: dict[str, _Protect] = {}
@@ -202,7 +189,6 @@ class Engine:
         self._load_positions()
         self._restore_shadow_positions()
         self._warm_up()
-        await self._refresh_universe()
         exec_task = asyncio.create_task(self._execution_loop(), name="executions")
         watch_task = asyncio.create_task(self._watch_loop(), name="watchdog")
         ctx_task = asyncio.create_task(self.context.run(), name="context")
@@ -224,15 +210,12 @@ class Engine:
             self._safe_risk_event("ENGINE_ERROR", {"err": repr(e)[:500]})
             code = EXIT_FATAL
         finally:
-            tasks = [watch_task, exec_task, ctx_task] + ([self._breadth_task] if self._breadth_task else [])
+            tasks = [watch_task, exec_task, ctx_task]
             for t in tasks:
                 t.cancel()
             for t in tasks:
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await t
-            if self.breadth is not None:
-                with contextlib.suppress(Exception):
-                    await self.breadth.close()
             self._flush_quotes()
             await self.broker.close()
             if self.lock is not None:
@@ -281,63 +264,6 @@ class Engine:
             for slot in self.strategies:
                 # 판단은 버린다 — 과거 봉으로 주문하지 않는다
                 slot.strategy.on_bar(b, view, MarketView(now=b.start_ts, indicators=snap))
-
-    async def _warm_up_new(self, sym: str) -> None:
-        """새로 들어온 종목: DB 봉, 부족하면 백엔드 1분봉으로 지표를 채운다 (진행 중인 봉은 쓰지 않는다)."""
-        bars = self._db_bars(sym)
-        if len(bars) < self._need_bars and self._candles is not None and self.cfg.bar_interval_s == 60:
-            try:
-                fetched = await self._candles(sym)
-            except Exception as e:
-                log.warning("candle warm-up failed", extra=log_fields(symbol=sym, err=str(e)[:200]))
-                fetched = []
-            current = bucket_start(self.clock.now(), self.cfg.bar_interval_s)
-            done = [b for b in fetched if b.start_ts < current]
-            if len(done) > len(bars):
-                bars = done[-self._need_bars :]
-        self._feed_history(sym, bars)
-
-    # ── 종목 (자동 선정) ─────────────────────────────────────────────────
-
-    def _held_symbols(self) -> set[str]:
-        held = {s for s, q in self.positions.items() if q > 0}
-        try:
-            held |= {o.symbol for o in self.store.list_open_orders(self.account_id)}
-        except Exception as e:
-            self._db_failed("list_open_orders", e)
-        return held
-
-    async def _refresh_universe(self) -> None:
-        if self.universe is None or self.controls is None:
-            return
-        try:
-            new = await self.universe.maybe_refresh(
-                self.controls.current, self._held_symbols(), self.clock.now()
-            )
-        except Exception as e:
-            log.warning("universe refresh failed", extra=log_fields(err=str(e)[:200]))
-            return
-        if new is None:
-            return
-        await self.set_symbols(new)
-
-    async def set_symbols(self, symbols: list[str]) -> None:
-        """볼 종목을 바꾼다. 새 종목은 지표를 채우고, 빠진 종목은 시세·판단을 멈춘다 (보유 종목은 universe 가 남겨 둔다)."""
-        added = [s for s in symbols if s not in self.active]
-        removed = sorted(self.active - set(symbols))
-        for sym in added:
-            await self._warm_up_new(sym)
-        self.active.clear()
-        self.active.update(symbols)
-        for sym in removed:
-            self.health.data_issues.pop(sym, None)
-            self._recovering.pop(sym, None)
-        if self._on_symbols is not None:
-            self._on_symbols(list(symbols))
-        self.info["symbols"] = list(symbols)
-        if self.controls is not None:
-            self.controls.publish(self.clock.now(), dict(self.info))
-        log.warning("symbols changed", extra=log_fields(symbols=list(symbols), added=added, removed=removed))
 
     # ── 시세 ─────────────────────────────────────────────────────────────
 
@@ -745,17 +671,7 @@ class Engine:
                 self._db_failed("ping", e)
             await self._poll_killswitch()
             self._poll_controls()
-            await self._refresh_universe()
-            self._maybe_breadth()
             self._heartbeat()
-
-    def _maybe_breadth(self) -> None:
-        """장 마감 뒤 하루 한 번 시장 폭을 기록한다 — 몇 분 걸리므로 감시 루프를 막지 않게 따로 띄운다. 실패는 기록기 안에서 끝난다."""
-        if self.breadth is None:
-            return
-        now = self.clock.now()
-        if self.breadth.due(now):
-            self._breadth_task = asyncio.create_task(self.breadth.run(now), name="breadth")
 
     async def _poll_killswitch(self) -> None:
         self.killswitch.refresh()

@@ -100,17 +100,13 @@ async def test_full_day_paper_run_is_consistent(mysql_url: str, db_engine: Engin
     assert scalar(db_engine, "SELECT COUNT(*) FROM bars WHERE interval_s = 60") == st["bars"]
     # 5분봉도 기록한다
     assert scalar(db_engine, "SELECT COUNT(*) FROM bars WHERE interval_s = 300") > 60
-    # 그림자 전략(점수 전략)은 주문하지 않는다
+    # 그림자 전략은 주문하지 않는다 (코인 전환 P0 이후 그림자 전략이 없다 — P3 에서 C1·C3 가 돌아온다)
     assert (
         scalar(
             db_engine,
             "SELECT COUNT(*) FROM strategy_decisions WHERE shadow = 1 AND client_order_id IS NOT NULL",
         )
         == 0
-    )
-    assert (
-        scalar(db_engine, "SELECT COUNT(*) FROM strategy_decisions WHERE strategy_id = 'intraday_score'")
-        == st["bars"]
     )
     # 그림자 전략은 자기 가상 보유만 본다 — 실제 계좌(ma_cross)가 산 것을 EXIT 하지 않는다
     shadow_seq = [
@@ -131,7 +127,7 @@ async def test_full_day_paper_run_is_consistent(mysql_url: str, db_engine: Engin
     assert (
         scalar(
             db_engine,
-            "SELECT COUNT(*) FROM strategy_decisions WHERE strategy_id IN ('ma_cross', 'intraday_score') "
+            "SELECT COUNT(*) FROM strategy_decisions WHERE strategy_id = 'ma_cross' "
             "AND JSON_CONTAINS_PATH(inputs, 'one', '$.signal_qty') = 0",
         )
         == 0

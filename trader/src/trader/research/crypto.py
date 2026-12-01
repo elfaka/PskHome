@@ -1,6 +1,6 @@
-"""코인 시험 C1~C3 (`trader swing crypto`) — BTC·ETH 원화 일봉, 각 코인 단순 보유와 비교 (2026-12-01 사용자 승인, 결과 전에 고정).
+"""코인 시험 C1~C3 (`trader research crypto`) — BTC·ETH 원화 일봉, 각 코인 단순 보유와 비교 (2026-12-01 사용자 승인, 결과 전에 고정).
 
-데이터: 업비트 공개 일봉(백엔드 `/api/stocksim/crypto/:market/history`, `trader swing crypto-collect`). 봉은 KST 09:00 시작.
+데이터: 업비트 공개 일봉(백엔드 `/api/crypto/:market/history`, `trader research crypto-collect`). 봉은 KST 09:00 시작.
 
 규칙 (늘리지 않는다). 주 1회 — 일요일 봉(월요일 08:59 KST 마감) 종가로 판단 → 다음 봉(월요일 09:00) 시가에 매매
 | 이름 | 비중 | 근거 |
@@ -32,9 +32,9 @@ import numpy.typing as npt
 from numpy.lib.stride_tricks import sliding_window_view
 
 from trader.clock import KST
-from trader.marketdata.stocksim_client import StockSimClient
-from trader.ml.labels import LabelParams
-from trader.swing.daily import Daily, _rolling_mean
+from trader.marketdata.backend_client import BackendClient
+from trader.research.costs import CostParams
+from trader.research.daily import Daily, rolling_mean
 
 F = npt.NDArray[np.float64]
 
@@ -65,7 +65,7 @@ CRASHES: tuple[tuple[str, int, int], ...] = (
 # ---------------------------------------------------------------- 수집
 
 
-async def collect_crypto(client: StockSimClient, market: str, out: Path, *, max_pages: int = 60) -> int:
+async def collect_crypto(client: BackendClient, market: str, out: Path, *, max_pages: int = 60) -> int:
     """마켓 일봉을 처음까지 이어 받아 CSV (time,open,high,low,close,volume, 오래된 것부터)."""
     rows: dict[str, list[str]] = {}
     to: str | None = None
@@ -88,7 +88,7 @@ async def collect_crypto(client: StockSimClient, market: str, out: Path, *, max_
 
 
 def trend_weight(close: F) -> F:
-    sma = _rolling_mean(close, SMA_DAYS)
+    sma = rolling_mean(close, SMA_DAYS)
     w = np.where(close > sma, 1.0, 0.0)
     w[~np.isfinite(sma)] = np.nan
     return w
@@ -142,7 +142,7 @@ def simulate(
     target: F,
     decide: npt.NDArray[np.bool_],
     start: int,
-    p: LabelParams,
+    p: CostParams,
     slip_bps: float,
     band: float,
 ) -> Sim:
@@ -236,7 +236,7 @@ def _rets(v: F) -> F:
     return out
 
 
-def run_coin(d: Daily, p: LabelParams, slips: tuple[float, float], split: int = SPLIT) -> CoinResult:
+def run_coin(d: Daily, p: CostParams, slips: tuple[float, float], split: int = SPLIT) -> CoinResult:
     keep = (d.open > 0) & (d.close > 0)
     d = Daily(d.symbol, d.date[keep], d.open[keep], d.high[keep], d.low[keep], d.close[keep], d.volume[keep])
     tg = targets(d)
@@ -308,7 +308,7 @@ def run_coin(d: Daily, p: LabelParams, slips: tuple[float, float], split: int = 
 
 def run_crypto(
     coins: Sequence[Daily],
-    p: LabelParams,
+    p: CostParams,
     *,
     slips: tuple[float, float],
     end_before: int | None = None,

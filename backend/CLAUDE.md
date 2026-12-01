@@ -43,6 +43,7 @@ src/
     ├── jsonprettier/           # /api/json/**       (공개)
     ├── pspost/                 # /api/posts/**      (공개)
     ├── stocksim/               # /api/stocksim/**   (공개) 모의투자 — 아래 '모의투자 모듈' 참고
+    ├── crypto/                 # /api/crypto/**     (공개) 코인 시세 (업비트 공개 API, 읽기 전용) — 자동매매 엔진·검증용
     ├── trader/                 # /api/trader/**     자동매매 본인 전용 (ID/비밀번호) — 아래 '자동매매 로그인' 참고
     └── survey/                 # /api/auth/**, /api/oauth2/**, /api/forms/**
 ```
@@ -131,14 +132,20 @@ Google Cloud Console 의 "승인된 리디렉션 URI" 와 묶여 있어서 마�
 해당 시크릿을 쓰는 엔드포인트만 런타임에 실패한다.
 (예: Google 시크릿이 없어도 JSON Prettier / PS Post 는 동작한다)
 
+## 코인 시세 모듈 (`modules/crypto/`)
+
+| 파일 | 역할 |
+|---|---|
+| `upbit/upbitClient.ts` | 업비트 공개 시세 — 일봉 조회만 (키 없음, 주문·자산 API 없음). 429 는 `[upbit] 429` 로그 + 503 |
+| `cryptoHistory.service.ts` | 원화 일봉 한 페이지 `GET /api/crypto/:market/history?to=` (KRW-BTC·KRW-ETH 만, 200개, 오래된 것부터, 값은 문자열, KST 09:00 봉) — `cryptoThrottle`(200ms), 최신 페이지만 60초 캐시, 과거 페이지는 남기지 않는다 |
+| `crypto.router.ts` | `/api/crypto/**` (공개, GET 만) |
+
 ## 모의투자 모듈 (`modules/stocksim/`)
 
 | 파일 | 역할 |
 |---|---|
 | `toss/tossClient.ts` | 토스증권 Open API — **조회 전용**. 주문 API(실계좌 체결)는 노출하지 않는다. 토큰은 client 당 1개라 캐시·단일 발급 |
 | `cboe/cboeClient.ts` | Cboe 공개 데이터 — VIX 현재값(15분 지연)·일별 기록(CSV). 토스 시장 지표에 VIX 가 없어서 쓴다 |
-| `upbit/upbitClient.ts` | 업비트 공개 시세 — 일봉 조회만 (키 없음, 주문·자산 API 없음). 429 는 `[upbit] 429` 로그 + 503 |
-| `cryptoHistory.service.ts` | 코인 원화 일봉 한 페이지 `/crypto/:market/history?to=` (KRW-BTC·KRW-ETH 만, 200개, 오래된 것부터, 값은 문자열, KST 09:00 봉) — 자동매매 코인 시험 수집용. `cryptoThrottle`(200ms), 최신 페이지만 60초 캐시 |
 | `dart/dartClient.ts` | OpenDART — 종목코드→고유번호(zip), 사업보고서 주요계정·배당. 회사별 하루 캐시 |
 | `marketData.service.ts` | 시세·캔들·호가·체결·수급·검색. `TtlCache` 로 토스 rate limit 보호 |
 | `candleSeries.ts` | 봉 묶음 캐시 — 처음엔 200개씩 이어 받고, 만료되면 최신 1페이지만 받아 이어 붙인다. 이어지지 않거나 KST 날짜가 바뀌면 전체를 다시 받는다. 종목·지수 캔들이 같이 쓴다 |
@@ -150,9 +157,6 @@ Google Cloud Console 의 "승인된 리디렉션 URI" 와 묶여 있어서 마�
 | `investorFlow.service.ts` | 투자자 동향 확장 — 장중 외국인·기관 수급 스냅샷(서버가 모음), 투자자별 순매수·순매도 상위 종목 |
 | `market.service.ts` | 코스피·코스닥 지수(토스 시장 지표 API), 시장 투자자별 매매대금, 자체 계산 공포·탐욕 지수 |
 | `stockSim.service.ts` | 가상 매매 규칙 (시장가, 체결가=서버가 조회한 현재가) |
-| `history.service.ts` | 1분봉·일봉(`interval=1m|1d`, 기본 1m) 과거 기록 한 페이지(`before`, 최대 200개, 값은 문자열) — 자동매매 학습·스윙 검증 데이터 수집용. 종목은 `historyThrottle`, 지수는 `marketThrottle`, 과거 페이지 1시간 캐시 |
-| `marketData.service.ts` `getShares` | `GET /api/stocksim/shares?symbols=` 발행주식수·시장 구분 최대 200종목(토스 종목 정보 한 번, 묶음별 하루 캐시) — 자동매매 3a 근사 시가총액 수집용 (`trader swing shares`) |
-| `flowHistory.service.ts` | 투자자 동향·공매도 일별 과거 기록 한 페이지(`/stocks/:symbol/investors/history`·`/short-selling/history`, `until=YYYY-MM-DD`, 최대 100일, 오래된 것부터, 값은 문자열) — 팩터 검증 수집용. 매매동향 한도를 화면·장중 수집과 나눠 쓰므로 `flowHistoryThrottle`(300ms). 최신 페이지만 60초 캐시, 과거 페이지는 남기지 않는다(`TtlCache` 는 만료 항목을 지우지 않는다) |
 
 - 추천은 교육용 신호다. 응답의 `disclaimer` 를 화면에 항상 보여준다.
 - 지표·점수 규칙을 바꾸면 `analysis.service.ts` 상단 표, 항목 설명·점수 기준표(`analysis.guide.ts`), `analysis.service.test.ts` 를 함께 고친다.
@@ -188,11 +192,11 @@ Google Cloud Console 의 "승인된 리디렉션 URI" 와 묶여 있어서 마�
 - IP 별 15분 5회, 전체 15분 20회 실패하면 429. `trust proxy` 라 IP 는 위조될 수 있어 전체 제한을 둔다 (카운터는 프로세스 메모리)
 - 로그인 시 세션 ID 를 재발급한다(세션 고정 방지). 같은 쿠키의 Google 로그인(`session.passport`)은 옮겨 담는다
 - trader 로그인은 `session.trader` 에만 있다. Google 로그인으로는 `/api/trader/**` 를 통과할 수 없다
-- 매매 엔진은 Python(`../trader/`)이다. 엔진은 이 백엔드의 **stocksim 공개 GET 엔드포인트로 실시세를 읽는다**
-  (`/api/stocksim/trades/:symbol`, `/orderbook/:symbol`, `/stocks/:symbol/investors/intraday`, `/stocks/:symbol/overview`, `/market`,
-  `/rankings/investors`, `/chart/:symbol`, 학습 데이터 수집용 `/history/:symbol`·`/market/:symbol/history`, 스윙 검증 종목군 `/universe`, 3a 발행주식수 `/shares`, 코인 시험 `/crypto/:market/history`).
-  **이 응답 형태(필드 이름·시각의 오프셋 포함 ISO 형식)를 바꾸면 엔진이 깨진다** — `trader/src/trader/marketdata/` 와 그 테스트를 함께 고친다.
-  엔진은 토스 키를 갖지 않으므로 토스 호출 한도는 이 백엔드의 캐시가 함께 지킨다. stocksim 주문 API 는 엔진이 쓰지 않는다.
+- 매매 엔진은 Python(`../trader/`)이다 — **코인(업비트 원화) 자동매매로 전환 중** (`docs/crypto-transition-plan.md`).
+  엔진은 이 백엔드의 **`/api/crypto/**` 공개 GET 으로 시세를 읽는다** (지금은 검증용 일봉 `/crypto/:market/history` 만, 실시세는 P2).
+  **이 응답 형태(필드 이름·시각의 오프셋 포함 ISO 형식·값은 문자열)를 바꾸면 엔진이 깨진다** — `trader/src/trader/marketdata/backend_client.py` 와 그 테스트를 함께 고친다.
+  엔진은 거래소 키를 갖지 않는다. 업비트 호출 한도(서버 공인 IP 기준)는 이 백엔드의 간격·캐시가 지킨다.
+  주식 시절에 엔진·검증용으로 붙였던 stocksim 조회(과거 1분봉·일봉, 수급·공매도 과거, 발행주식수, 종목군 목록)는 지웠다 (`archive/stock-trader`).
 - **2단계 인증 (TOTP, `totp.ts`)**: RFC 6238 (SHA1·6자리·30초, ±1스텝, 같은 스텝 재사용 금지). 라이브러리 없이 node:crypto 로 구현.
   - `TRADER_TOTP_SECRET` 이 있으면 로그인에 `code` 필요 (실패 응답은 비밀번호 오류와 같은 `LOGIN_FAILED`). 로그인 직후 5분은 step-up 으로 친다
   - `POST /api/trader/auth/step-up {code}` → 5분 동안 위험이 커지는 조작 허용 (`session.trader.stepUpAt`). 틀린 코드도 로그인 실패 제한에 들어간다

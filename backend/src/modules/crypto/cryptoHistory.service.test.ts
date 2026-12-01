@@ -3,13 +3,13 @@ import request from "supertest";
 
 import type { UpbitClient, UpbitDayCandle } from "./upbit/upbitClient.js";
 
-/** `/api/stocksim/crypto/:market/history` — 코인 시험용 원화 일봉 (업비트 공개 시세) */
+/** `/api/crypto/:market/history` — 코인 시험용 원화 일봉 (업비트 공개 시세) */
 const holder = vi.hoisted(() => ({ client: null as unknown }));
 vi.mock("./upbit/upbitClient.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./upbit/upbitClient.js")>()),
   getUpbitClient: () => holder.client,
 }));
-vi.mock("./dart/dartClient.js", () => ({ getDartClient: () => null }));
+vi.mock("../stocksim/dart/dartClient.js", () => ({ getDartClient: () => null }));
 
 const { createApp } = await import("../../app.js");
 const { cryptoThrottle, resetCryptoHistoryCache } = await import("./cryptoHistory.service.js");
@@ -55,7 +55,7 @@ describe("crypto daily history", () => {
   });
 
   it("returns pages oldest-first with KST times and string values, walking back with nextTo", async () => {
-    const first = await request(app).get("/api/stocksim/crypto/krw-btc/history").expect(200);
+    const first = await request(app).get("/api/crypto/krw-btc/history").expect(200);
     expect(first.body.market).toBe("KRW-BTC");
     expect(first.body.candles).toHaveLength(200);
     const times: string[] = first.body.candles.map((c: { time: string }) => c.time);
@@ -68,28 +68,28 @@ describe("crypto daily history", () => {
       close: "100500449",
       volume: "123.456789",
     });
-    const second = await request(app).get("/api/stocksim/crypto/KRW-BTC/history").query({ to: first.body.nextTo }).expect(200);
+    const second = await request(app).get("/api/crypto/KRW-BTC/history").query({ to: first.body.nextTo }).expect(200);
     expect(second.body.candles).toHaveLength(200);
     expect(second.body.candles.at(-1).time < times[0]).toBe(true);
-    const third = await request(app).get("/api/stocksim/crypto/KRW-BTC/history").query({ to: second.body.nextTo }).expect(200);
+    const third = await request(app).get("/api/crypto/KRW-BTC/history").query({ to: second.body.nextTo }).expect(200);
     expect(third.body.candles).toHaveLength(50);
     expect(third.body.candles[0].time).toBe("2026-01-01T09:00:00+09:00");
-    const fourth = await request(app).get("/api/stocksim/crypto/KRW-BTC/history").query({ to: third.body.nextTo }).expect(200);
+    const fourth = await request(app).get("/api/crypto/KRW-BTC/history").query({ to: third.body.nextTo }).expect(200);
     expect(fourth.body).toEqual({ market: "KRW-BTC", candles: [], nextTo: null });
   });
 
   it("caches only the latest page", async () => {
-    await request(app).get("/api/stocksim/crypto/KRW-ETH/history").expect(200);
-    await request(app).get("/api/stocksim/crypto/KRW-ETH/history").expect(200);
-    await request(app).get("/api/stocksim/crypto/KRW-ETH/history").query({ to: "2026-06-01T00:00:00Z" }).expect(200);
-    await request(app).get("/api/stocksim/crypto/KRW-ETH/history").query({ to: "2026-06-01T00:00:00Z" }).expect(200);
+    await request(app).get("/api/crypto/KRW-ETH/history").expect(200);
+    await request(app).get("/api/crypto/KRW-ETH/history").expect(200);
+    await request(app).get("/api/crypto/KRW-ETH/history").query({ to: "2026-06-01T00:00:00Z" }).expect(200);
+    await request(app).get("/api/crypto/KRW-ETH/history").query({ to: "2026-06-01T00:00:00Z" }).expect(200);
     expect(fake.calls).toHaveLength(3);
   });
 
   it("rejects other markets and bad cursors without calling Upbit", async () => {
-    const res = await request(app).get("/api/stocksim/crypto/KRW-DOGE/history").expect(400);
+    const res = await request(app).get("/api/crypto/KRW-DOGE/history").expect(400);
     expect(res.body.error.code).toBe("INVALID_SYMBOL");
-    await request(app).get("/api/stocksim/crypto/KRW-BTC/history").query({ to: "2026-06-01" }).expect(400);
+    await request(app).get("/api/crypto/KRW-BTC/history").query({ to: "2026-06-01" }).expect(400);
     expect(fake.calls).toHaveLength(0);
   });
 });

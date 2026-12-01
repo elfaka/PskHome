@@ -12,9 +12,9 @@ import httpx
 import numpy as np
 import pytest
 
-from trader.marketdata.stocksim_client import StockSimClient, StockSimError
-from trader.ml.labels import LabelParams
-from trader.swing.crypto import (
+from trader.marketdata.backend_client import BackendClient, BackendError
+from trader.research.costs import CostParams
+from trader.research.crypto import (
     collect_crypto,
     decision_days,
     momentum_weight,
@@ -23,9 +23,9 @@ from trader.swing.crypto import (
     trend_weight,
     vol_weight,
 )
-from trader.swing.daily import Daily, read_daily
+from trader.research.daily import Daily, read_daily
 
-P = LabelParams(
+P = CostParams(
     commission_buy=Decimal("0.0005"),
     commission_sell=Decimal("0.0005"),
     sell_tax=Decimal("0"),
@@ -139,7 +139,7 @@ def test_collect_crypto_pages_back_and_writes_readable_csv(tmp_path: Path) -> No
         candles, nxt = pages[req.url.params.get("to")]
         return httpx.Response(200, text=json.dumps({"market": "KRW-BTC", "candles": candles, "nextTo": nxt}))
 
-    client = StockSimClient("http://be", transport=httpx.MockTransport(handler))
+    client = BackendClient("http://be", transport=httpx.MockTransport(handler))
     out = tmp_path / "KRW-BTC.csv"
     assert asyncio.run(collect_crypto(client, "KRW-BTC", out)) == 2
     d = read_daily(out, "KRW-BTC")
@@ -147,6 +147,6 @@ def test_collect_crypto_pages_back_and_writes_readable_csv(tmp_path: Path) -> No
 
 
 def test_client_rejects_unknown_market_format() -> None:
-    client = StockSimClient("http://be", transport=httpx.MockTransport(lambda r: httpx.Response(500)))
-    with pytest.raises(StockSimError):
+    client = BackendClient("http://be", transport=httpx.MockTransport(lambda r: httpx.Response(500)))
+    with pytest.raises(BackendError):
         asyncio.run(client.crypto_history("BTC/KRW"))
