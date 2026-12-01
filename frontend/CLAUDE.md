@@ -76,7 +76,8 @@ src/app/
 - **화면 폭 제한이 없다** (`/stocksim` 처럼 전체 폭). 개요는 열이 화면 폭에 따라 늘어난다 (lg 2 · xl 3 · 2xl 4, `grid-flow-row-dense`).
   카드를 더하면 1440·1920·375 폭에서 빈칸·가로 넘침이 없는지 본다.
 - 그래프·지표는 `charts.tsx`: 종목 차트(`TraderCandleChart` — canvas, `next/dynamic`, 테스트는 `vi.mock("./TraderCandleChart")`),
-  종목 지표 카드, 점수 항목, 점수 추이(쌓은 영역 + 합계 + 기준선 80/65/30), 평가금액·낙폭, 오늘 통계 줄, 막힌 주문 사유, 신호 성과 막대.
+  종목 지표 카드, 평가금액·낙폭, 오늘 통계 줄, 막힌 주문 사유, 신호 성과 막대. 주간 판단 패널은 `weekly.tsx`
+  (C2 마켓별 목표·28일 수익률·판단 때 비중·위험 관리·늦은 판단, C1·C3 그림자 목표, 지난 주 목표, **"손절 없음 — 최대 낙폭" 안내는 늘 보인다**, 2026-12-01 사용자 결정).
   SVG 그래프는 짚으면(마우스·←/→) 값 상자(`role="status"`)를 띄운다. 축은 하나만 쓴다 (평가금액과 낙폭은 그래프를 나눈다).
   number 는 픽셀 좌표에만 쓰고, 지표 구간 판단(RSI 70 등)은 `cmpDec`(문자열 비교)로 한다.
 - 요약 그래프 부품은 `viz.tsx`(도넛·링·건수 막대(쌓은·묶음)·0 기준 위아래 막대·작은 추이선·값 상자), 그것으로 만든 카드는 `insights.tsx`:
@@ -95,13 +96,14 @@ src/app/
   "직전 설정으로 되돌리기"는 `previousVersion` 이 있을 때만 보인다. `ready=false`(엔진이 아직 옮기기 전)면 입력을 막는다.
 - **한글 이름·설명은 `lib/trader/labels.ts` 한 곳**: 전략(`STRATEGY_META` — 이름·요약·설명, `strategyLabel`), 신호, 위험 관리 결과·거부 코드, 점수 항목,
   활동 종류, 이동평균 교차의 영문 사유 번역(`reasonKo`). 엔진 코드(영문)는 그대로 두고 화면에서만 바꾼다. 새 전략·거부 코드가 생기면 여기에 넣는다.
-- 종목 이름은 `names.tsx`(`SymbolNamesProvider`·`SymbolText`) — 대시보드가 오늘의 종목에서 채운다. 이름을 모르면 코드만.
+- 마켓 이름은 `names.tsx`(`COIN_NAMES` — KRW-BTC 비트코인·KRW-ETH 이더리움, `SymbolText`). 이름을 모르면 코드만.
+- **코인(P4)**: 24시간 시장 — 상태 바는 장 구간 대신 거래일(KST 09:00 경계)·"24시간", 시세 끊김은 언제든 1분. 시간대별 판단 막대는 09:00 부터 24시간 1시간 칸.
+  **수량은 `formatQty`** (소수 8자리까지, 끝 0 제거, 반올림 없음 — `formatDec` 은 소수 자리를 잘라 0.0012 가 0 으로 보인다). "주" 단위는 쓰지 않는다.
 - 활동 로그: 위에 요약(수준·종류·시간대), 아래 날짜별 타임라인(세로선 위 수준 점) — 종류 배지·한글 제목·자세한 내용·설정 변경(설정 이름·단위, `formatSettingValue`)·조작한 사람.
   같은 `groupKey` 가 연달아 나오면 한 줄로 묶는다(1분마다 쌓이는 위험 관리 거부). 수준·종류로 거르고 묶기를 끌 수 있다.
 - 판단 기록: 위에 요약(아래 목록 기준 — 거르기를 바꾸면 같이 바뀐다), 표는 시각·종목·전략·신호·점수(가격·맥락·이슈 막대)·위험 관리(결과+거부 사유)·진입/손절/목표·판단 사유,
   "자세히"로 점수 항목·이동평균·무효 조건. 신호 성과는 전략·신호별 카드(기간별 평균 수익률 막대·승률 링, 짚으면 최대 유리/불리·건수, 숫자 표는 펼쳐서).
-- 개요의 "오늘의 종목"(`UniverseStrip`)은 `status.universe` — 종목을 누르면 종목 차트가 그 종목으로 바뀐다. 순매수 금액은 `shiftLeft` 로 억 단위(문자열 연산).
-  차트 종목은 엔진이 지금 보는 종목(`universe.watching`)이고, 5개 이상이면 드롭다운이다.
+- 차트 마켓은 엔진이 보는 마켓(`status.symbols`)이고, 5개 이상이면 드롭다운이다. 주식 시절 "오늘의 종목"·점수 추이·점수 항목 카드는 지웠다 (P4).
 - **숫자는 백엔드가 준 Decimal 문자열을 그대로 포맷한다** (`lib/trader/decimal.ts` — 반올림·천 단위·퍼센트 이동 모두 문자열 연산).
   `Number()` 로 바꿔 계산하지 않는다. 상승 빨강 / 하락 파랑은 stocksim 의 `TONE_TEXT` 를 쓴다.
 - 표는 카드 안에서 가로 스크롤한다. 그리드 안 카드는 `min-w-0` 이어야 좁은 화면에서 페이지가 옆으로 넘치지 않는다.
@@ -273,7 +275,7 @@ export async function fetchData(id: number) {
 - `src/api/stockSim.ts` — 주식 모의투자 (검색·시세·차트·호가·체결·개요·분석·수급·시장 지수·공포탐욕·포트폴리오·주문)
 - `src/api/trader.ts` — 자동매매 본인 로그인 (`getTraderMe`, `traderLogin`, `traderStepUp`, `traderLogout`),
   대시보드 조회 (`getTraderSummary`, `getTraderStatus`, `getTraderEquity`, `getTraderStrategies`, `getTraderActivity`, `getTraderDecisions`, `getTraderPerformance`, `getTraderOrders`, `getTraderFills`, `getTraderRiskEvents`),
-  그래프·지표 (`getTraderChart`, `getTraderScores`, `getTraderStats`),
+  그래프·지표 (`getTraderChart`, `getTraderWeekly`, `getTraderStats`),
   조작 (`traderHalt`, `traderResume`, `traderSetStrategy`, `traderUpdateSettings`)
 
 **에러 메시지**는 `@/lib/errorMessage` 의 `errorMessage(e, fallback)` 로 뽑는다.

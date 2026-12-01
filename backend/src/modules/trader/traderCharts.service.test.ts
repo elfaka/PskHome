@@ -28,14 +28,17 @@ beforeEach(() => {
   db.answer = () => [];
 });
 
-const D0 = "2026-11-26 15:00:00.000000"; // 2026-11-27 00:00 KST
+const D0 = "2026-11-27 00:00:00"; // 거래일 2026-11-27 시작 = KST 09:00 = UTC 00:00
 
 describe("trader charts", () => {
   it("validates symbol and interval", () => {
-    expect(svc.isSymbol("005930")).toBe(true);
-    expect(svc.isSymbol("0059'; DROP")).toBe(false);
-    expect(svc.isSymbol("A".repeat(17))).toBe(false);
-    expect(svc.isSymbol(["005930"])).toBe(false);
+    expect(svc.isSymbol("KRW-BTC")).toBe(true);
+    expect(svc.isSymbol("KRW-ETH")).toBe(true);
+    expect(svc.isSymbol("005930")).toBe(false); // 주식 코드는 받지 않는다
+    expect(svc.isSymbol("krw-btc")).toBe(false);
+    expect(svc.isSymbol("KRW-'; DROP")).toBe(false);
+    expect(svc.isSymbol("KRW-" + "A".repeat(11))).toBe(false);
+    expect(svc.isSymbol(["KRW-BTC"])).toBe(false);
     expect(svc.parseInterval(undefined)).toBe(60);
     expect(svc.parseInterval("300")).toBe(300);
     expect(svc.parseInterval("120")).toBeNull();
@@ -44,8 +47,8 @@ describe("trader charts", () => {
 
   it("builds a chart for the last trading day with markers, levels and latest indicators", async () => {
     db.answer = (sql) => {
-      if (sql.includes("FROM engine_state")) return [{ value: JSON.stringify({ info: { symbols: ["005930"] } }) }];
-      if (sql.includes("SELECT DISTINCT symbol FROM bars")) return [{ symbol: "000660" }, { symbol: "005930" }];
+      if (sql.includes("FROM engine_state")) return [{ value: JSON.stringify({ info: { symbols: ["KRW-BTC"] } }) }];
+      if (sql.includes("SELECT DISTINCT symbol FROM bars")) return [{ symbol: "KRW-ETH" }, { symbol: "KRW-BTC" }, { symbol: "005930" }];
       if (sql.includes("ORDER BY id DESC LIMIT 1") && sql.includes("i_close"))
         return [{ bar_ts: "2026-11-27 02:27:00.000000", i_close: "69000", i_vwap: "68944.6759", i_sma20: null, i_rsi14: "16.9", i_macd_hist: "-438", i_atr14: "520", i_volume_ratio: "2.5" }];
       if (sql.includes("AS d0")) return [{ d0: D0, kst: "2026-11-27" }];
@@ -54,65 +57,78 @@ describe("trader charts", () => {
       if (sql.includes("ROW_NUMBER()")) return [{ t: "2026-11-27 00:00:00", vwap: "70050.1", sma20: null }];
       if (sql.includes("SELECT id FROM accounts")) return [{ id: 1 }];
       if (sql.includes("FROM fills f"))
-        return [{ t: "2026-11-27 00:00:00", ts: "2026-11-27 00:00:30.000000", side: "BUY", qty: "11.000000", price: "70100.0000", strategy_id: "ma_cross" }];
+        return [{ t: "2026-11-27 00:00:00", ts: "2026-11-27 00:00:30.000000", side: "BUY", qty: "0.00120000", price: "70100.0000", strategy_id: "c2_momentum" }];
       if (sql.includes("action IN ('BUY','SELL','EXIT')"))
-        return [{ t: "2026-11-27 00:00:00", ts: "2026-11-27 00:01:00.000000", strategy_id: "intraday_score", action: "BUY", shadow: 1, risk_result: "SHADOW" }];
+        return [{ t: "2026-11-27 00:00:00", ts: "2026-11-27 00:01:00.000000", strategy_id: "c1_trend", action: "BUY", shadow: 1, risk_result: "SHADOW" }];
       if (sql.includes("FROM positions p"))
-        return [{ qty: "11.000000", avg_price: "70100.0000", stop_loss: "69400.0000", take_profit: "71600.0000" }];
+        return [{ qty: "0.00120000", avg_price: "70100.0000", stop_loss: null, take_profit: null }];
       return [];
     };
-    const c = await svc.getChart("paper-default", "005930", 300);
+    const c = await svc.getChart("paper-default", "KRW-BTC", 300);
     expect(c).toMatchObject({
-      symbol: "005930",
+      symbol: "KRW-BTC",
       interval: 300,
       tradeDate: "2026-11-27",
-      symbols: ["005930", "000660"],
+      symbols: ["KRW-BTC", "KRW-ETH"], // 주식 시절 봉(005930)은 목록에 넣지 않는다
       bars: [{ t: "2026-11-27T00:00:00.000Z", o: "70000.0000", h: "70300.0000", l: "69800.0000", c: "70100.0000", v: "2986.000000" }],
       lines: [{ t: "2026-11-27T00:00:00.000Z", vwap: "70050.1", sma20: null }],
-      fills: [{ t: "2026-11-27T00:00:00.000Z", side: "BUY", qty: "11.000000", price: "70100.0000", strategyId: "ma_cross" }],
-      signals: [{ strategyId: "intraday_score", action: "BUY", shadow: true, riskResult: "SHADOW" }],
-      position: { qty: "11.000000", avgPrice: "70100.0000", stopLoss: "69400.0000", takeProfit: "71600.0000" },
+      fills: [{ t: "2026-11-27T00:00:00.000Z", side: "BUY", qty: "0.00120000", price: "70100.0000", strategyId: "c2_momentum" }],
+      signals: [{ strategyId: "c1_trend", action: "BUY", shadow: true, riskResult: "SHADOW" }],
+      position: { qty: "0.00120000", avgPrice: "70100.0000", stopLoss: null, takeProfit: null },
       indicators: { close: "69000", vwap: "68944.6759", sma20: null, volumeRatio: "2.5" },
     });
     // 봉 구간·날짜 경계는 파라미터로 넘긴다 (문자열 조립 없음)
     const bars = db.queries.find((q) => q.sql.includes("SELECT start_ts, open"));
-    expect(bars?.params).toEqual(["005930", 300, D0, D0]);
+    expect(bars?.params).toEqual(["KRW-BTC", 300, D0, D0]);
+    // 거래일 경계는 UTC 날짜 (KST 09:00) — 자정(KST) 경계를 쓰지 않는다
+    const day = db.queries.find((x) => x.sql.includes("AS d0"));
+    expect(day?.sql).toContain("CAST(DATE(MAX(start_ts)) AS DATETIME)");
+    expect(day?.sql).not.toContain("+09:00");
     const fills = db.queries.find((q) => q.sql.includes("FROM fills f"));
-    expect(fills?.params).toEqual([300, 300, 1, "005930", D0, D0]);
+    expect(fills?.params).toEqual([300, 300, 1, "KRW-BTC", D0, D0]);
   });
 
   it("returns an empty chart when there are no bars yet", async () => {
-    db.answer = (sql) => (sql.includes("SELECT DISTINCT symbol FROM bars") ? [{ symbol: "005930" }] : []);
-    const c = await svc.getChart("paper-default", "005930", 60);
-    expect(c).toMatchObject({ tradeDate: null, symbols: ["005930"], bars: [], lines: [], fills: [], signals: [], position: null, indicators: null });
+    db.answer = (sql) => (sql.includes("SELECT DISTINCT symbol FROM bars") ? [{ symbol: "KRW-BTC" }] : []);
+    const c = await svc.getChart("paper-default", "KRW-BTC", 60);
+    expect(c).toMatchObject({ tradeDate: null, symbols: ["KRW-BTC"], bars: [], lines: [], fills: [], signals: [], position: null, indicators: null });
   });
 
-  it("returns score history with thresholds and the latest parts", async () => {
-    db.answer = (sql) => {
-      if (sql.includes("AS d0")) return [{ d0: D0, kst: "2026-11-27" }];
-      if (sql.includes("p_price"))
-        return [{ id: 1, ts: "2026-11-27 00:01:00.1", bar_ts: "2026-11-27 00:00:00.000000", action: "WAIT", score: "42.00", p_price: "12", p_context: "30", p_issue: "0" }];
-      if (sql.includes("'$.parts'"))
-        return [
-          {
-            ts: "2026-11-27 00:01:00.000000",
-            parts: JSON.stringify({
-              technical: { points: "12", max: "30", note: "VWAP 위", available: true },
-              flow: { points: "0", max: "25", note: "수급 데이터 없음·지연", available: false },
-              unknown: { points: "1" },
-            }),
-          },
-        ];
-      return [];
-    };
-    const s = await svc.getScores("005930");
-    expect(s.thresholds).toEqual({ buy: "80", watch: "65", exit: "30" });
-    expect(s.tradeDate).toBe("2026-11-27");
-    expect(s.points).toEqual([{ t: "2026-11-27T00:00:00.000Z", action: "WAIT", total: "42.00", price: "12", context: "30", issue: "0" }]);
-    expect(s.latest?.parts).toEqual({
-      technical: { points: "12", max: "30", note: "VWAP 위", available: true },
-      flow: { points: "0", max: "25", note: "수급 데이터 없음·지연", available: false },
+  it("next weekly decision is the coming Monday 09:00 KST (00:00 UTC)", () => {
+    expect(svc.nextWeeklyDecision(new Date("2026-11-30T00:00:00Z"))).toBe("2026-12-07T00:00:00.000Z"); // 월 09:00 KST 정각 → 다음 주
+    expect(svc.nextWeeklyDecision(new Date("2026-11-29T23:59:59Z"))).toBe("2026-11-30T00:00:00.000Z"); // 월 08:59 KST
+    expect(svc.nextWeeklyDecision(new Date("2026-12-02T10:00:00Z"))).toBe("2026-12-07T00:00:00.000Z"); // 수요일
+  });
+
+  it("lists the weekly decisions per strategy and market", async () => {
+    db.answer = (sql) =>
+      sql.includes("ROW_NUMBER()")
+        ? [
+            {
+              id: 7, ts: "2026-11-30 00:01:01.000000", strategy_id: "c2_momentum", symbol: "KRW-BTC", action: "BUY",
+              reason: "28일 수익률 +10.00% → 보유; 목표 1 · 지금 0 → 매수", risk_result: "APPROVED", risk_reason: null, shadow: 0,
+              target_weight: "1", current_weight: "0.0000", return_28d: "0.100000", late: "false", delay_minutes: "1",
+              week: "2026-11-30", decision_day: "2026-11-29",
+            },
+            {
+              id: 8, ts: "2026-11-30 00:01:01.000000", strategy_id: "c1_trend", symbol: "KRW-BTC", action: "HOLD",
+              reason: "종가 > 200일선 → 목표 1", risk_result: "SHADOW", risk_reason: "그림자 전략 — 목표 비중만 기록", shadow: 1,
+              target_weight: "1", current_weight: null, return_28d: null, late: "true", delay_minutes: "75",
+              week: "2026-11-30", decision_day: "2026-11-29",
+            },
+          ]
+        : [];
+    const w = await svc.getWeekly(new Date("2026-12-01T03:00:00Z"));
+    expect(w.nextDecisionAt).toBe("2026-12-07T00:00:00.000Z");
+    expect(w.rows[0]).toEqual({
+      id: 7, ts: "2026-11-30T00:01:01.000Z", strategyId: "c2_momentum", symbol: "KRW-BTC", shadow: false, action: "BUY",
+      reason: "28일 수익률 +10.00% → 보유; 목표 1 · 지금 0 → 매수", riskResult: "APPROVED", riskReason: null,
+      targetWeight: "1", currentWeight: "0.0000", return28d: "0.100000", late: false, delayMinutes: 1,
+      week: "2026-11-30", decisionDay: "2026-11-29",
     });
+    expect(w.rows[1]).toMatchObject({ strategyId: "c1_trend", shadow: true, late: true, delayMinutes: 75, currentWeight: null });
+    const q = db.queries.find((x) => x.sql.includes("ROW_NUMBER()"));
+    expect(q?.params).toEqual(["c2_momentum", "c1_trend", "c3_vol", 12]);
   });
 
   it("summarises today's costs, round trips and rejection reasons", async () => {
@@ -169,8 +185,8 @@ describe("trader charts", () => {
       if (sql.includes("AS d0")) return [{ d0: D0, kst: "2026-11-27" }];
       return [];
     };
-    await svc.getChart("paper-default", "005930", 60);
-    await svc.getScores("005930");
+    await svc.getChart("paper-default", "KRW-BTC", 60);
+    await svc.getWeekly();
     await svc.getStats("paper-default");
     expect(db.queries.length).toBeGreaterThan(5);
     for (const q of db.queries) {

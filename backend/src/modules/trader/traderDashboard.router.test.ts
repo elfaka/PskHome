@@ -77,12 +77,12 @@ describe("trader dashboard routes", () => {
     calls.list = [];
     const agent = await loggedIn();
     await agent.get("/api/trader/orders?limit=9999");
-    await agent.get("/api/trader/decisions?limit=abc&strategy=intraday_score&signals=1");
+    await agent.get("/api/trader/decisions?limit=abc&strategy=c2_momentum&signals=1");
     await agent.get("/api/trader/decisions?strategy=DROP%20TABLE");
     await agent.get("/api/trader/risk-events");
     expect(calls.list).toEqual([
       ["orders", "paper-default", 200],
-      ["decisions", 50, { strategy: "intraday_score", signalsOnly: true }],
+      ["decisions", 50, { strategy: "c2_momentum", signalsOnly: true }],
       ["decisions", 50, { strategy: undefined, signalsOnly: false }],
       ["risk", 30],
     ]);

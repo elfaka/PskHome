@@ -220,15 +220,19 @@ Google Cloud Console 의 "승인된 리디렉션 URI" 와 묶여 있어서 마�
   `strategies`(오늘 집계·최근 판단 40개) · `activity`(체결·주문 실패·위험 이벤트를 시간순으로).
   활동 항목은 `category`·한글 `title`·`detail`·`code`(위험 관리 거부)·`strategyId`·`by`·`diff`(설정 키·전·후)·`groupKey`(연달아 같은 내용 묶기)를 준다 (`describeEvent`).
   새 위험 이벤트 종류를 엔진에 추가하면 `describeEvent` 에 한글 설명을 넣는다. `decisions` 는 점수 항목(`parts`)·이동평균(`ma`)·무효 조건(`invalidation`)도 준다.
-  장 구간 `marketPhase`: 09:00~15:20 정규장 · 15:20~15:30 마감 동시호가(체결이 없다) · 그 밖. 시세 끊김 경고(`QUOTE_STALE`)는 정규장에서만 낸다.
-  `status.universe`: 엔진의 오늘 볼 종목(engine_state `universe` — 자동 선정 결과·제외 사유) + `watching`(지금 시세를 보는 종목, 목록 밖 보유 포함).
-  운영 설정에 종목 선정(`universe_mode`·`universe_max_symbols`·`universe_pinned`)과 `risk_max_open_positions` 가 있다 — DB 설정에 없는 새 키는 엔진 적용값으로 채워 검증한다.
+  **코인(업비트 원화, P4)**: 24시간 시장이라 장 구간이 없다. 시세 끊김 경고(`QUOTE_STALE`)는 엔진이 도는 동안 언제든 1분 넘게 시세가 없으면 낸다.
+  **거래일·"오늘"은 KST 09:00 (= UTC 자정) 에 바뀐다** (엔진 `trader.market.trade_date` 와 같다) — SQL 은 `CAST(UTC_DATE() AS DATETIME)`·`DATE(ts)`, `+09:00` 변환을 쓰지 않는다.
+  `status.tradeDate`(거래일)·`status.symbols`(엔진이 보는 마켓, `settings_effective.info.symbols`, 없으면 상태 신호의 시세 마켓).
+  운영 설정 키는 엔진 `control.TUNABLE` 과 같다 (테스트가 순서까지 비교): 비중 한도 `risk_max_symbol_weight`·`risk_max_total_weight`(0 초과 1 이하, 종목 ≤ 전체), `risk_max_open_positions`(비우면 제한 없음).
+  주식 시절 키(`entry_cutoff`·`eod_exit`·`universe_*`)는 저장할 때·되돌릴 때 버린다 (엔진이 모르는 키는 거부한다). DB 설정에 없는 새 키는 엔진 적용값으로 채워 검증한다.
+  전략 ID 는 `^[a-z0-9_]{1,64}$` (`c2_momentum` 처럼 숫자가 있다).
 - **그래프·지표 API** (`traderCharts.service.ts`, 조회만):
-  `chart?symbol=&interval=60|300`(그 종목 봉이 있는 마지막 KST 거래일의 봉·VWAP/SMA20 선·체결·신호·보유 시 손절/목표가·최신 지표와 VWAP 괴리) ·
-  `scores?symbol=`(점수 전략 합계·가격/맥락/이슈 점수 추이, 기준선, 최신 항목별 점수) ·
+  `chart?symbol=&interval=60|300`(그 마켓 봉이 있는 마지막 거래일(KST 09:00 부터 24시간)의 봉·VWAP/SMA20 선·체결·신호·보유 시 손절/목표가(주간 리밸런싱 보유는 null)·최신 지표와 VWAP 괴리) ·
+  `weekly`(주간 목표 비중 판단 — 전략(c2_momentum·c1_trend·c3_vol)·마켓마다 최근 12건: 목표 비중·28일 수익률·판단 때 비중·late·위험 관리 결과, 다음 판단 시각 = 다음 월요일 09:00 KST) ·
   `stats`(오늘 체결·비용, 청산된 거래(보유 0→0)의 승률·평균 손익, 실현/평가 손익, 계획 손익비, 오늘 위험 관리 거부 사유별 건수).
-  symbol 은 영숫자 16자, interval 은 60·300 만 받는다(그 외 400). 봉 구간은 `TIMESTAMPDIFF` 로 나눈다 (`UNIX_TIMESTAMP` 는 세션 시간대를 탄다).
-  기준선 `SCORE_THRESHOLDS` 는 엔진 `scoring/combine.py` 의 `CombinationRule` 기본값과 같아야 한다. `equity` 는 점마다 `drawdown` 과 `current` 를 준다.
+  symbol 은 업비트 원화 마켓 코드 `^KRW-[A-Z0-9]{2,10}$`(엔진 `market.SYMBOL_PATTERN` 과 같다), interval 은 60·300 만 받는다(그 외 400). 차트 마켓 목록에서도 이 형식이 아닌 예전 주식 봉은 뺀다.
+  봉 구간은 `TIMESTAMPDIFF` 로 나눈다 (`UNIX_TIMESTAMP` 는 세션 시간대를 탄다). `equity` 는 점마다 `drawdown` 과 `current` 를 준다.
+  주식 시절 점수 추이(`scores`)·종목 선정(`universe`)·시장 폭 이벤트는 지웠다 (P4).
 - **대시보드 API** (`/api/trader/summary|orders|fills|decisions|performance|risk-events`, 모두 trader 로그인 필요):
   엔진 DB 를 `trader_web` 계정으로 조회한다 (`traderDb.ts`, mariadb 풀, `TRADER_DATABASE_URL`).
   - 조회 서비스(`traderDashboard`·`traderStatus`·`traderCharts`)는 SELECT(·WITH) 만 쓴다 (테스트가 검사한다). 쓰기는 `withTraderTx` 를 쓰는 `traderControl` 에만 둔다

@@ -170,22 +170,12 @@ export interface TraderStatus {
   killswitch: { halted: boolean; reason: string | null; updatedAt: string | null; updatedBy: string | null };
   lastQuoteAt: string | null;
   lastQuoteBySymbol: Record<string, string>;
-  /** 09:00~15:30 (마감 동시호가 포함) */
-  marketOpen: boolean;
-  /** continuous 정규장 · closing_auction 마감 동시호가(15:20~15:30, 체결 없음) · closed */
-  marketPhase: "continuous" | "closing_auction" | "closed";
+  /** 지금 거래일 (YYYY-MM-DD) — KST 09:00 에 바뀐다. 24시간 시장이라 장 구간은 없다 */
+  tradeDate: string;
   switches: Record<string, boolean>;
   settings: TraderSettingsState | null;
-  /** 오늘 볼 종목 (자동 선정·고정). watching = 엔진이 지금 시세를 보는 종목 (선정 밖 보유 종목 포함) */
-  universe: {
-    date: string | null;
-    mode: string | null;
-    source: string | null;
-    at: string | null;
-    symbols: { symbol: string; name: string | null; score: Dec | null; foreigner: Dec | null; institution: Dec | null; pinned: boolean }[];
-    excluded: { symbol: string; name: string | null; reason: string }[];
-    watching: string[];
-  } | null;
+  /** 엔진이 보는 마켓 (KRW-BTC 등, trader.env 고정) */
+  symbols: string[];
   alerts: TraderAlert[];
 }
 
@@ -220,7 +210,7 @@ export interface TraderStrategyRow {
   recent: TraderStrategyTick[];
 }
 
-export type TraderActivityCategory = "trade" | "order" | "risk" | "control" | "settings" | "universe" | "system" | "data";
+export type TraderActivityCategory = "trade" | "order" | "risk" | "control" | "settings" | "system" | "data";
 
 export interface TraderActivity {
   id: string;
@@ -292,21 +282,38 @@ export interface TraderChart {
   indicators: TraderIndicators | null;
 }
 
-export interface TraderScorePart {
-  points: Dec | null;
-  max: Dec | null;
-  note: string;
-  available: boolean;
+/** 주간 목표 비중 판단 한 건 (C2 주문, C1·C3 그림자) */
+export interface TraderWeeklyRow {
+  id: number;
+  ts: string | null;
+  strategyId: string;
+  symbol: string;
+  shadow: boolean;
+  /** BUY / SELL / HOLD / WAIT */
+  action: string;
+  reason: string;
+  riskResult: string | null;
+  riskReason: string | null;
+  /** 목표 비중 0~1 (판단할 수 없으면 null) */
+  targetWeight: Dec | null;
+  /** 판단 때 종목 칸 안 보유 비중 (주문 전략만) */
+  currentWeight: Dec | null;
+  /** 28일 수익률 (C2) */
+  return28d: Dec | null;
+  /** 월요일 09:00 KST 에서 1시간 넘게 늦게 판단했는지 (엔진이 꺼져 있었다) */
+  late: boolean;
+  delayMinutes: number | null;
+  /** 그 주 월요일 (YYYY-MM-DD) */
+  week: string | null;
+  /** 판단일 = 직전 일요일 일봉 (YYYY-MM-DD) */
+  decisionDay: string | null;
 }
 
-export interface TraderScores {
-  symbol: string;
-  tradeDate: string | null;
-  /** 결합 규칙 기준 (엔진 scoring/combine.py 의 CombinationRule 기본값과 같다) */
-  thresholds: { buy: Dec; watch: Dec; exit: Dec };
-  points: { t: string; action: string; total: Dec | null; price: Dec | null; context: Dec | null; issue: Dec | null }[];
-  /** 가장 최근 판단의 항목별 점수 (기술·수급·코스피·VIX·뉴스) */
-  latest: { ts: string | null; parts: Record<string, TraderScorePart> } | null;
+export interface TraderWeekly {
+  /** 다음 주간 판단 시각 (월요일 09:00 KST, UTC ISO) */
+  nextDecisionAt: string;
+  /** 전략·마켓마다 최근 판단 (최신부터) */
+  rows: TraderWeeklyRow[];
 }
 
 export interface TraderTripStats {

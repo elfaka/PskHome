@@ -26,7 +26,7 @@ export function plain(v: unknown): string {
 
 /** 상태 신호가 이보다 오래되면 "응답 없음" */
 export const HEARTBEAT_STALE_MS = 30_000;
-/** 장중 시세가 이보다 오래되면 경고 */
+/** 시세가 이보다 오래되면 경고 (24시간 시장 — 언제든) */
 export const QUOTE_STALE_MS = 60_000;
 
 function parse(v: unknown): Json | null {
@@ -47,32 +47,20 @@ function iso(v: unknown): string | null {
 }
 
 /**
- * 한국거래소 장 구간 (KST 평일, 휴장일은 모른다 — 화면 표시·경고에만 쓴다)
- * - continuous: 09:00~15:20 정규장 (체결이 계속 들어온다)
- * - closing_auction: 15:20~15:30 장 마감 동시호가 — 체결 없이 호가만 쌓이다 15:30 에 한 번에 체결된다
- * - closed: 그 밖
+ * 거래일 경계 — 엔진(trader.market)과 같이 KST 09:00 에 바뀐다. KST 09:00 = UTC 00:00 이므로
+ * 거래일 = UTC 날짜, 그날 시작 = UTC 자정이다. 업비트 원화 마켓은 24시간 열려 있어 장 구간이 없다.
  */
-export type MarketPhase = "continuous" | "closing_auction" | "closed";
+export const TRADE_DAY_START_UTC = "CAST(UTC_DATE() AS DATETIME)";
 
-export function marketPhase(now: Date): MarketPhase {
-  const kst = new Date(now.getTime() + 9 * 3_600_000);
-  const day = kst.getUTCDay();
-  const minutes = kst.getUTCHours() * 60 + kst.getUTCMinutes();
-  if (day < 1 || day > 5) return "closed";
-  if (minutes >= 9 * 60 && minutes < 15 * 60 + 20) return "continuous";
-  if (minutes >= 15 * 60 + 20 && minutes < 15 * 60 + 30) return "closing_auction";
-  return "closed";
-}
-
-/** KST 평일 09:00~15:30 (마감 동시호가 포함) */
-export function isMarketHours(now: Date): boolean {
-  return marketPhase(now) !== "closed";
+/** 거래일 (YYYY-MM-DD) — KST 09:00 에 바뀐다 */
+export function tradeDate(now: Date): string {
+  return now.toISOString().slice(0, 10);
 }
 
 async function states(): Promise<Map<string, { value: Json | null; updatedAt: string | null; updatedBy: string | null }>> {
   const rows = await traderQuery<Row>(
     "SELECT `key`, `value`, updated_at, updated_by FROM engine_state WHERE `key` IN " +
-      "('heartbeat', 'killswitch', 'strategy_switches', 'settings', 'settings_effective', 'universe')"
+      "('heartbeat', 'killswitch', 'strategy_switches', 'settings', 'settings_effective')"
   );
   return new Map(
     rows.map((r) => [
@@ -108,31 +96,11 @@ function settingsState(eff: Json | null, doc: Json | null): TraderSettingsState 
   };
 }
 
-/** 오늘 볼 종목 (엔진 engine_state universe) + 지금 실제로 보는 종목 (선정 밖 보유 종목 포함) */
-function universeState(doc: Json | null, settings: TraderSettingsState | null): TraderStatus["universe"] {
-  const watching = ((settings?.info as Json | null)?.symbols as unknown[] | undefined)?.map(String) ?? [];
-  if (!doc && watching.length === 0) return null;
-  const picks = Array.isArray(doc?.symbols) ? (doc!.symbols as Json[]) : [];
-  return {
-    date: str(doc?.date),
-    mode: str(doc?.mode),
-    source: str(doc?.source),
-    at: iso(doc?.at),
-    symbols: picks.map((p) => ({
-      symbol: String(p.symbol ?? ""),
-      name: str(p.name),
-      score: str(p.score),
-      foreigner: str(p.foreigner),
-      institution: str(p.institution),
-      pinned: Boolean(p.pinned),
-    })),
-    excluded: (Array.isArray(doc?.excluded) ? (doc!.excluded as Json[]) : []).slice(0, 30).map((e) => ({
-      symbol: String(e.symbol ?? ""),
-      name: str(e.name),
-      reason: String(e.reason ?? ""),
-    })),
-    watching,
-  };
+/** 엔진이 보는 마켓 (trader.env TRADER_SYMBOLS — 엔진이 settings_effective.info 에 남긴다) */
+function symbolsOf(settings: TraderSettingsState | null, hb: Json | null): string[] {
+  const fromInfo = ((settings?.info as Json | null)?.symbols as unknown[] | undefined)?.map(String) ?? [];
+  if (fromInfo.length) return fromInfo;
+  return Object.keys((hb?.last_quote_at as Record<string, string>) ?? {}).sort();
 }
 
 export async function getStatus(now = new Date()): Promise<TraderStatus> {
@@ -155,8 +123,6 @@ export async function getStatus(now = new Date()): Promise<TraderStatus> {
   const heartbeatAt = iso(hb?.at);
   const age = heartbeatAt ? now.getTime() - new Date(heartbeatAt).getTime() : null;
   const state = heartbeatAt == null ? "unknown" : age! > HEARTBEAT_STALE_MS ? "stale" : "running";
-  const phase = marketPhase(now);
-  const marketOpen = phase !== "closed";
   // 킬스위치 상태를 읽지 못하는 경우는 없다 (행이 없으면 엔진도 "꺼짐 아님"으로 본다)
   const halted = Boolean(killValue?.halted);
 
@@ -169,15 +135,14 @@ export async function getStatus(now = new Date()): Promise<TraderStatus> {
   for (const [sym, why] of Object.entries(dataIssues)) {
     alerts.push({ level: "warn", code: "DATA_ISSUE", message: `${sym}: ${why}` });
   }
-  // 정규장에서만 본다. 마감 동시호가(15:20~15:30)에는 원래 체결이 없다.
-  // 마지막 시세는 모든 종목 중 가장 최근 것이라, 한 종목의 VI(약 2분 단일가)로는 울리지 않는다
-  if (phase === "continuous" && state === "running") {
+  // 24시간 시장이라 언제든 본다. 엔진은 2초마다 최근 체결을 받는다
+  if (state === "running") {
     const q = lastQuoteAt ? now.getTime() - new Date(lastQuoteAt).getTime() : Infinity;
     if (q > QUOTE_STALE_MS)
       alerts.push({
         level: "warn",
         code: "QUOTE_STALE",
-        message: "정규장(09:00~15:20)인데 시세가 1분 넘게 들어오지 않았습니다 (stocksim 연결 확인).",
+        message: "시세가 1분 넘게 들어오지 않았습니다 (업비트 시세 · 백엔드 /api/crypto 연결 확인).",
       });
   }
   if (settings?.rejected) alerts.push({ level: "warn", code: "SETTINGS_REJECTED", message: `엔진이 설정 변경을 거부했습니다: ${settings.rejected.reason}` });
@@ -207,13 +172,12 @@ export async function getStatus(now = new Date()): Promise<TraderStatus> {
     },
     lastQuoteAt,
     lastQuoteBySymbol,
-    marketOpen,
-    marketPhase: phase,
+    tradeDate: tradeDate(now),
     switches: Object.fromEntries(
       Object.entries((switchesDoc?.values as Record<string, unknown>) ?? {}).map(([k, v]) => [k, Boolean(v)])
     ),
     settings,
-    universe: universeState(st.get("universe")?.value ?? null, settings),
+    symbols: symbolsOf(settings, hb),
     alerts,
   };
 }
@@ -251,8 +215,7 @@ export async function getEquity(accountName: string, currentEquity: string | nul
   return { points, mdd: str(row?.mdd), current };
 }
 
-const TODAY_UTC =
-  "CONVERT_TZ(DATE(CONVERT_TZ(UTC_TIMESTAMP(), '+00:00', '+09:00')), '+09:00', '+00:00')";
+const TODAY_UTC = TRADE_DAY_START_UTC;
 
 export async function getStrategies(recentPerStrategy = 40): Promise<TraderStrategyRow[]> {
   const st = await states();
@@ -319,8 +282,6 @@ const INFO_EVENTS = new Set([
   "SETTINGS_REVERT",
   "SETTINGS_APPLIED",
   "SETTINGS_SEEDED",
-  "UNIVERSE_SELECTED",
-  "BREADTH_SIGNAL",
   "RECOVERED",
 ]);
 
@@ -401,22 +362,6 @@ export function describeEvent(kind: string, detail: Json | null): EventText {
         by: "engine",
       };
     }
-    case "UNIVERSE_SELECTED": {
-      const syms = Array.isArray(d.symbols) ? (d.symbols as unknown[]).map(String) : [];
-      return { ...base, category: "universe", title: `오늘의 종목 선정 (${syms.length}개)`, detail: syms.join(", ") || null, by: "engine" };
-    }
-    case "BREADTH_SIGNAL": {
-      // 엔진의 시장 폭 그림자 기록 — 주문과 무관 (과매도 비율이 기준 이상인 날)
-      const ratio = d.ratio == null ? null : String(d.ratio);
-      const pct = ratio && /^\d+(\.\d+)?$/.test(ratio) ? `${(Math.round(Number(ratio) * 1000) / 10).toString()}%` : "—";
-      return {
-        ...base,
-        category: "system",
-        title: `시장 폭 신호 — 과매도 비율 ${pct}`,
-        detail: `거래대금 상위 ${plain(d.total)}종목 중 RSI14 < 30 이 ${plain(d.oversold)}종목 (기준 ${plain(d.threshold) || "0.30"}). 기록만 하고 주문하지 않습니다`,
-        by: "engine",
-      };
-    }
     case "ORDER_REJECTED": {
       const code = d.code == null ? null : String(d.code);
       return {
@@ -431,6 +376,16 @@ export function describeEvent(kind: string, detail: Json | null): EventText {
     case "DATA_INVALID":
       return { ...base, category: "data", title: "잘못된 시세를 무시함", detail: d.price != null ? `가격 ${groupNum(d.price)}` : null };
     case "DATA_GAP":
+      if (d.daily != null) {
+        // 주간 판단용 일봉 문제 (판단일 봉 없음·이어지지 않음) — 엔진이 5분마다 다시 받는다
+        return {
+          ...base,
+          category: "data",
+          title: `주간 판단 보류 — 일봉 문제${d.week != null ? ` (${String(d.week)} 주)` : ""}`,
+          detail: `${String(d.daily)}. 판단·주문하지 않고 5분마다 다시 받습니다`,
+          group: "DATA_GAP:daily",
+        };
+      }
       return {
         ...base,
         category: "data",
@@ -488,7 +443,7 @@ export async function listActivity(accountName: string, limit: number): Promise<
   const out: TraderActivity[] = [
     ...fills.map((f): TraderActivity => {
       const title = `${SIDE(f.side)} 체결`;
-      const detail = `${groupNum(f.qty)}주 × ${groupNum(f.price)}원`;
+      const detail = `${groupNum(f.qty)} × ${groupNum(f.price)}원`;
       return {
         id: `fill-${String(f.id)}`,
         ts: utcIso(str(f.ts)),
@@ -509,7 +464,7 @@ export async function listActivity(accountName: string, limit: number): Promise<
     }),
     ...orders.map((o): TraderActivity => {
       const title = `${ORDER_STATUS[String(o.status)] ?? String(o.status)} (${SIDE(o.side)})`;
-      const detail = `${groupNum(o.qty)}주${o.reject_reason ? ` · ${String(o.reject_reason)}` : ""}`;
+      const detail = `수량 ${groupNum(o.qty)}${o.reject_reason ? ` · ${String(o.reject_reason)}` : ""}`;
       return {
         id: `order-${String(o.id)}`,
         ts: utcIso(str(o.updated_at)),

@@ -25,9 +25,9 @@ vi.mock("./traderCharts.service.js", async () => {
       calls.list.push(["chart", account, symbol, interval]);
       return { symbol, interval, bars: [] };
     },
-    getScores: async (symbol: string) => {
-      calls.list.push(["scores", symbol]);
-      return { symbol, points: [] };
+    getWeekly: async () => {
+      calls.list.push(["weekly"]);
+      return { nextDecisionAt: "2026-12-07T00:00:00.000Z", rows: [] };
     },
     getStats: async (account: string) => {
       calls.list.push(["stats", account]);
@@ -47,7 +47,7 @@ async function loggedIn() {
 }
 
 describe("trader chart routes", () => {
-  it.each(["/chart?symbol=005930", "/scores?symbol=005930", "/stats"])("GET /api/trader%s needs trader login", async (path) => {
+  it.each(["/chart?symbol=KRW-BTC", "/weekly", "/stats"])("GET /api/trader%s needs trader login", async (path) => {
     const res = await request(createApp()).get(`/api/trader${path}`);
     expect(res.status).toBe(401);
   });
@@ -55,16 +55,16 @@ describe("trader chart routes", () => {
   it("passes the account, symbol and interval through", async () => {
     calls.list = [];
     const agent = await loggedIn();
-    expect((await agent.get("/api/trader/chart?symbol=005930")).status).toBe(200);
-    expect((await agent.get("/api/trader/chart?symbol=000660&interval=300")).status).toBe(200);
-    expect((await agent.get("/api/trader/scores?symbol=005930")).status).toBe(200);
+    expect((await agent.get("/api/trader/chart?symbol=KRW-BTC")).status).toBe(200);
+    expect((await agent.get("/api/trader/chart?symbol=KRW-ETH&interval=300")).status).toBe(200);
+    expect((await agent.get("/api/trader/weekly")).status).toBe(200);
     const stats = await agent.get("/api/trader/stats");
     expect(stats.status).toBe(200);
     expect(stats.headers["cache-control"]).toBe("no-store");
     expect(calls.list).toEqual([
-      ["chart", "paper-default", "005930", 60],
-      ["chart", "paper-default", "000660", 300],
-      ["scores", "005930"],
+      ["chart", "paper-default", "KRW-BTC", 60],
+      ["chart", "paper-default", "KRW-ETH", 300],
+      ["weekly"],
       ["stats", "paper-default"],
     ]);
   });
@@ -74,11 +74,11 @@ describe("trader chart routes", () => {
     const agent = await loggedIn();
     for (const path of [
       "/chart",
-      "/chart?symbol=005930&interval=120",
-      "/chart?symbol=00%27%3B%20DROP",
-      "/chart?symbol=005930&symbol=000660",
-      "/scores",
-      "/scores?symbol=" + "A".repeat(17),
+      "/chart?symbol=KRW-BTC&interval=120",
+      "/chart?symbol=KRW-%27%3B%20DROP",
+      "/chart?symbol=KRW-BTC&symbol=KRW-ETH",
+      "/chart?symbol=005930", // 주식 코드
+      "/chart?symbol=krw-btc",
     ]) {
       const res = await agent.get(`/api/trader${path}`);
       expect(res.status, path).toBe(400);

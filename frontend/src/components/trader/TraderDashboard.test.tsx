@@ -38,17 +38,40 @@ describe("TraderDashboard", () => {
     expect(await screen.findByText("실행 중")).toBeInTheDocument();
     expect(screen.getByText("모의")).toBeInTheDocument();
     expect(screen.getByText("정상")).toBeInTheDocument();
-    expect(screen.getByText("장중")).toBeInTheDocument();
+    // 24시간 시장 — 장 구간 대신 거래일(KST 09:00 경계)
+    expect(screen.getByText("2026-11-26 · 24시간")).toBeInTheDocument();
+    expect(screen.queryByText("장중")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "긴급 정지" })).toBeInTheDocument();
   });
 
-  it("labels the closing auction (15:20~15:30) instead of regular trading", async () => {
+  it("shows the weekly target-weight panel with the no-stop warning, shadows and late decisions", async () => {
+    renderDashboard();
+    const weekly = await screen.findByRole("region", { name: "주간 판단 (목표 비중)" });
+    // 손절 없음 안내는 늘 보인다
+    expect(within(weekly).getByRole("note")).toHaveTextContent("손절 없음");
+    expect(within(weekly).getByRole("note")).toHaveTextContent("BTC −51%, ETH −60%");
+    expect(await within(weekly).findByText("+6.10%")).toBeInTheDocument(); // 28일 수익률
+    expect(within(weekly).getAllByText("보유 100%").length).toBeGreaterThanOrEqual(2); // C2 BTC + C1 그림자
+    expect(within(weekly).getByText("현금 (0%)")).toBeInTheDocument(); // C2 ETH
+    expect(within(weekly).getByText("보유 73%")).toBeInTheDocument(); // C3 그림자 0.7312
+    expect(within(weekly).getByText("주문 승인")).toBeInTheDocument();
+    expect(within(weekly).getAllByText("비트코인").length).toBeGreaterThan(0); // 마켓 이름
+    // 지난 주 목표 — 엔진이 꺼져 있었던 주도 보인다
+    const history = within(weekly).getByLabelText("C2 지난 주 목표");
+    expect(within(history).getByText("11-23 보유")).toBeInTheDocument();
+    expect(within(history).getByText("11-16 현금")).toBeInTheDocument();
+  });
+
+  it("marks a decision taken late (engine was down on Monday)", async () => {
+    const { mockTraderWeekly } = await import("@/test/mocks/handlers");
     server.use(
-      http.get("/api/trader/status", () => HttpResponse.json({ ...mockTraderStatus, marketPhase: "closing_auction" }))
+      http.get("/api/trader/weekly", () =>
+        HttpResponse.json({ ...mockTraderWeekly, rows: mockTraderWeekly.rows.map((r) => (r.id === 12 ? { ...r, late: true, delayMinutes: 75 } : r)) })
+      )
     );
     renderDashboard();
-    expect(await screen.findByText("마감 동시호가")).toBeInTheDocument();
-    expect(screen.queryByText("장중")).not.toBeInTheDocument();
+    const weekly = await screen.findByRole("region", { name: "주간 판단 (목표 비중)" });
+    expect(await within(weekly).findByText("늦은 판단")).toBeInTheDocument();
   });
 
   it("shows key numbers from decimal strings: equity, P&L, cumulative return, MDD", async () => {
@@ -70,10 +93,10 @@ describe("TraderDashboard", () => {
     );
     const { user } = renderDashboard();
     const chart = await screen.findByRole("region", { name: "종목 차트" });
-    expect(await within(chart).findByTestId("trader-candle-chart")).toHaveTextContent("005930:60:2:1");
-    // 범례: 보유 중이면 평균단가·손절·목표가
-    expect(within(chart).getByText(/보유 13주 · 평균 70,171/)).toBeInTheDocument();
-    expect(within(chart).getByText("69,400")).toBeInTheDocument();
+    expect(await within(chart).findByTestId("trader-candle-chart")).toHaveTextContent("KRW-BTC:60:2:1");
+    // 범례: 보유 수량은 소수 8자리까지 ("주" 없음), 주간 리밸런싱 보유는 손절·목표가가 없다
+    expect(within(chart).getByText(/보유 0\.0012 · 평균 70,171/)).toBeInTheDocument();
+    expect(within(chart).getByText("손절·목표 없음 (주간 리밸런싱)")).toBeInTheDocument();
 
     const ind = screen.getByRole("region", { name: "종목 지표" });
     expect(within(ind).getByText("+0.21%")).toBeInTheDocument(); // VWAP 대비
@@ -82,68 +105,28 @@ describe("TraderDashboard", () => {
     expect(within(ind).getByText("매수 조건 충족 (1.5배 이상)")).toBeInTheDocument();
 
     await user.click(within(chart).getByRole("button", { name: "5분" }));
-    expect(await within(chart).findByText("005930:300:2:1")).toBeInTheDocument();
-    await user.click(within(chart).getByRole("button", { name: "000660" }));
-    expect(await within(chart).findByText("000660:300:2:1")).toBeInTheDocument();
-    expect(asked).toEqual(["005930:60", "005930:300", "000660:300"]);
+    expect(await within(chart).findByText("KRW-BTC:300:2:1")).toBeInTheDocument();
+    await user.click(within(chart).getByRole("button", { name: "KRW-ETH" }));
+    expect(await within(chart).findByText("KRW-ETH:300:2:1")).toBeInTheDocument();
+    expect(asked).toEqual(["KRW-BTC:60", "KRW-BTC:300", "KRW-ETH:300"]);
   });
 
-  it("shows today's symbols with net buying in 억 and held symbols outside the list, and opens a chart on click", async () => {
-    const asked: string[] = [];
-    server.use(
-      http.get("/api/trader/chart", ({ request }) => {
-        const sym = new URL(request.url).searchParams.get("symbol")!;
-        asked.push(sym);
-        return HttpResponse.json({ ...mockTraderChart, symbol: sym });
-      })
-    );
-    const { user } = renderDashboard();
-    const strip = await screen.findByRole("region", { name: "오늘의 종목" });
-    expect(within(strip).getByText(/자동 \(외국인·기관 순매수 상위\) · 2026-11-26/)).toBeInTheDocument();
-    expect(within(strip).getByText("SK하이닉스")).toBeInTheDocument();
-    expect(within(strip).getByText("순매수 +350억")).toBeInTheDocument();
-    expect(within(strip).getByText("항상 포함")).toBeInTheDocument();
-    expect(within(strip).getByText("목록 밖 보유 — 청산까지 계속 봄")).toBeInTheDocument();
-    expect(within(strip).getByText(/뺀 종목 1개/)).toBeInTheDocument();
-    await user.click(within(strip).getByRole("button", { name: /SK하이닉스/ }));
-    const chart = screen.getByRole("region", { name: "종목 차트" });
-    expect(await within(chart).findByText("000660:60:2:1")).toBeInTheDocument();
-    expect(asked.at(-1)).toBe("000660");
-  });
-
-  it("uses a dropdown for the chart symbol when many symbols are watched", async () => {
+  it("uses a dropdown for the chart symbol when many markets are watched", async () => {
     server.use(
       http.get("/api/trader/chart", ({ request }) =>
         HttpResponse.json({
           ...mockTraderChart,
           symbol: new URL(request.url).searchParams.get("symbol"),
-          symbols: ["005930", "000660", "035420", "036930", "009150"],
+          symbols: ["KRW-BTC", "KRW-ETH", "KRW-XRP", "KRW-SOL", "KRW-ADA"],
         })
       )
     );
     const { user } = renderDashboard();
     const chart = await screen.findByRole("region", { name: "종목 차트" });
     const pick = await within(chart).findByRole("combobox", { name: "종목" });
-    expect(within(pick).getByRole("option", { name: "SK하이닉스 (000660)" })).toBeInTheDocument();
-    await user.selectOptions(pick, "036930");
-    expect(await within(chart).findByText("036930:60:2:1")).toBeInTheDocument();
-  });
-
-  it("shows score trend with thresholds, score parts and a hover readout", async () => {
-    const { user } = renderDashboard();
-    const trend = await screen.findByRole("region", { name: "점수 추이 (점수 전략)" });
-    const plot = await within(trend).findByRole("img", { name: /점수 추이 2개 판단/ });
-    expect(within(trend).getByText("매수 80")).toBeInTheDocument();
-    expect(within(trend).getByText("합계 57")).toBeInTheDocument();
-    plot.focus();
-    await user.keyboard("{ArrowRight}");
-    const tip = within(trend).getByRole("status");
-    expect(tip).toHaveTextContent("09:30");
-    expect(tip).toHaveTextContent("합계42");
-
-    const parts = screen.getByRole("region", { name: "점수 항목 (시장 맥락)" });
-    expect(within(parts).getByText("코스피 +0.32%")).toBeInTheDocument();
-    expect(within(parts).getByText(/사용 안 함 — VIX 데이터 없음·지연/)).toBeInTheDocument();
+    expect(within(pick).getByRole("option", { name: "이더리움 (KRW-ETH)" })).toBeInTheDocument();
+    await user.selectOptions(pick, "KRW-SOL");
+    expect(await within(chart).findByText("KRW-SOL:60:2:1")).toBeInTheDocument();
   });
 
   it("shows today's stats and rejection reasons", async () => {
@@ -165,7 +148,7 @@ describe("TraderDashboard", () => {
     const legend = await within(mix).findByRole("list", { name: "자산 구성 범례" });
     expect(within(legend).getByText("현금")).toBeInTheDocument();
     expect(within(legend).getByText("9,124,526")).toBeInTheDocument();
-    expect(within(legend).getByText("삼성전자")).toBeInTheDocument(); // 종목 이름
+    expect(within(legend).getByText("비트코인")).toBeInTheDocument(); // 마켓 이름
     expect(within(legend).getByText("981,400")).toBeInTheDocument();
     // 도넛을 짚으면 가운데가 그 조각으로 바뀐다
     const donut = within(mix).getByRole("img", { name: /자산 구성: 현금 9,124,526/ });
@@ -198,8 +181,9 @@ describe("TraderDashboard", () => {
     renderDashboard();
     const risk = await screen.findByRole("region", { name: "리스크" });
     expect(within(risk).getByRole("meter", { name: "하루 손실 한도 사용률" })).toBeInTheDocument();
-    expect(await within(risk).findByRole("meter", { name: "005930" })).toHaveAttribute("aria-valuenow", "9.7");
+    expect(await within(risk).findByRole("meter", { name: "KRW-BTC" })).toHaveAttribute("aria-valuenow", "9.7");
     const positions = screen.getByRole("region", { name: "보유 종목" });
+    expect(within(positions).getByText("0.007")).toBeInTheDocument(); // 소수 수량이 0 으로 보이지 않는다
     const pnl = within(positions).getByText("-1,400");
     expect(pnl.className).toContain("text-info-soft-fg");
   });
@@ -208,11 +192,11 @@ describe("TraderDashboard", () => {
     renderDashboard();
     const list = await screen.findByRole("region", { name: "전략" });
     // 한글 이름 + 한 줄 요약 (개요는 짧게)
-    expect(await within(list).findByText("이동평균 교차")).toBeInTheDocument();
-    expect(within(list).getByText("장중 점수")).toBeInTheDocument();
-    expect(within(list).getByText(/짧은 이동평균이 긴 이동평균을 위로 뚫으면 사고/)).toBeInTheDocument();
+    expect(await within(list).findByText("C2 28일 모멘텀")).toBeInTheDocument();
+    expect(within(list).getByText("C1 200일 추세")).toBeInTheDocument();
+    expect(within(list).getByText(/28일 전보다 올랐으면 보유하고 아니면 현금으로/)).toBeInTheDocument();
     expect(within(list).getByText(/그림자 \(주문 없이 신호·성과만 기록\)/)).toBeInTheDocument();
-    expect(within(list).getByRole("switch", { name: "이동평균 교차 끄기" })).toHaveAttribute("aria-checked", "true");
+    expect(within(list).getByRole("switch", { name: "C2 28일 모멘텀 끄기" })).toHaveAttribute("aria-checked", "true");
   });
 
   it("turns a strategy off without a code, and asks for the code to turn it back on", async () => {
@@ -225,15 +209,15 @@ describe("TraderDashboard", () => {
     );
     const { user } = renderDashboard({ stepUpUntil: null });
     const list = await screen.findByRole("region", { name: "전략" });
-    await user.click(await within(list).findByRole("switch", { name: "이동평균 교차 끄기" }));
+    await user.click(await within(list).findByRole("switch", { name: "C2 28일 모멘텀 끄기" }));
     expect(screen.queryByRole("dialog", { name: "2단계 인증" })).not.toBeInTheDocument();
-    expect(sent).toEqual([["ma_cross", { enabled: false }]]);
+    expect(sent).toEqual([["c2_momentum", { enabled: false }]]);
 
-    await user.click(within(list).getByRole("switch", { name: "이동평균 교차 켜기" }));
+    await user.click(within(list).getByRole("switch", { name: "C2 28일 모멘텀 켜기" }));
     const dialog = await screen.findByRole("dialog", { name: "2단계 인증" });
     await user.type(within(dialog).getByLabelText("인증 코드"), "123456");
     await user.click(within(dialog).getByRole("button", { name: "확인" }));
-    await vi.waitFor(() => expect(sent).toEqual([["ma_cross", { enabled: false }], ["ma_cross", { enabled: true }]]));
+    await vi.waitFor(() => expect(sent).toEqual([["c2_momentum", { enabled: false }], ["c2_momentum", { enabled: true }]]));
   });
 
   it("halts with a reason (no code) and offers resume when halted", async () => {
@@ -290,8 +274,8 @@ describe("TraderDashboard", () => {
     expect(within(log).getByText("화면 · owner")).toBeInTheDocument();
     // 체결: 전략 한글 이름
     expect(within(log).getByText("매수 체결")).toBeInTheDocument();
-    expect(within(log).getByText("13주 × 70,171원")).toBeInTheDocument();
-    expect(within(log).getAllByText("이동평균 교차").length).toBeGreaterThan(0);
+    expect(within(log).getByText("0.0012 × 140,171,000원")).toBeInTheDocument();
+    expect(within(log).getAllByText("C2 28일 모멘텀").length).toBeGreaterThan(0);
 
     // 요약: 종류 도넛을 누르면 그 종류만
     const kinds = screen.getByRole("region", { name: "종류" });
@@ -343,7 +327,7 @@ describe("TraderDashboard", () => {
 
     // 신호 성과: 전략·신호 카드, 기간별
     const perf = screen.getByRole("region", { name: "신호 성과" });
-    expect(within(perf).getByText("장중 점수")).toBeInTheDocument();
+    expect(within(perf).getAllByText("이동평균 교차").length).toBeGreaterThan(0);
     expect(within(perf).getAllByText("5분 뒤").length).toBeGreaterThan(0);
     // 그래프: 기간별 평균 수익률 막대(값을 직접 씀) + 승률 링
     expect(within(perf).getByRole("img", { name: /기간별 평균 수익률: 5분 뒤 \+0\.12%/ })).toBeInTheDocument();
@@ -368,66 +352,32 @@ describe("TraderDashboard", () => {
     expect(screen.getByText(/운영 설정은 DB 에 저장됩니다/)).toHaveTextContent("마지막 저장 v2 · web:owner");
     await user.clear(input);
     await user.type(input, "7");
-    // 장마감 청산을 끄고, 진입 마감을 14:30 으로
-    await user.clear(screen.getByLabelText("장마감 청산"));
-    const cutoff = screen.getByLabelText("신규 매수 마감");
-    expect(cutoff).toHaveValue("15:00");
-    await user.clear(cutoff);
-    await user.type(cutoff, "14:30");
-    await user.click(screen.getByRole("button", { name: "변경 검토" }));
-    const dialog = screen.getByRole("dialog", { name: "설정 변경 검토" });
-    expect(within(dialog).getByText("슬리피지")).toBeInTheDocument();
-    expect(within(dialog).getByText("끔")).toBeInTheDocument();
-    await user.click(within(dialog).getByRole("button", { name: "적용" }));
-    await vi.waitFor(() => expect(body).not.toBeNull());
-    expect(body!.values).toEqual({ slippage_bps: "7", entry_cutoff: "14:30:00", eod_exit: null });
-    expect(await screen.findByText(/v3 저장됨/)).toBeInTheDocument();
-  });
-
-  it("edits symbol selection and the open-position cap (blank = no limit)", async () => {
-    let body: { values: Record<string, string | null> } | null = null;
-    server.use(
-      http.put("/api/trader/control/settings", async ({ request }) => {
-        body = (await request.json()) as typeof body;
-        return HttpResponse.json({ version: 3, values: {} });
-      })
-    );
-    const { user } = renderDashboard({ stepUpUntil: "2099-01-01T00:00:00.000Z" });
-    await openTab(user, "설정");
-    expect(await screen.findByLabelText("선정 방식")).toHaveValue("auto");
-    expect(screen.getByText(/저장된 값 3개 · 엔진 적용 3개/)).toBeInTheDocument();
-    await user.selectOptions(screen.getByLabelText("선정 방식"), "fixed");
-    const max = screen.getByLabelText("최대 종목 수");
-    await user.clear(max);
-    await user.type(max, "05");
-    const pinned = screen.getByLabelText("항상 포함 종목");
-    await user.clear(pinned);
-    await user.type(pinned, "005930, 000660");
+    // 주간 리밸런싱 비중 한도 (C2 매수 검사)
+    const symbolWeight = screen.getByLabelText("종목별 최대 비중");
+    expect(symbolWeight).toHaveValue("0.5");
+    await user.clear(symbolWeight);
+    await user.type(symbolWeight, "0.6");
     await user.clear(screen.getByLabelText("동시 보유 종목 수"));
     await user.click(screen.getByRole("button", { name: "변경 검토" }));
     const dialog = screen.getByRole("dialog", { name: "설정 변경 검토" });
+    expect(within(dialog).getByText("슬리피지")).toBeInTheDocument();
     expect(within(dialog).getByText("제한 없음")).toBeInTheDocument();
     await user.click(within(dialog).getByRole("button", { name: "적용" }));
     await vi.waitFor(() => expect(body).not.toBeNull());
-    expect(body!.values).toEqual({
-      universe_mode: "fixed",
-      universe_max_symbols: "5",
-      universe_pinned: "005930,000660",
-      risk_max_open_positions: null,
-    });
+    expect(body!.values).toEqual({ slippage_bps: "7", risk_max_symbol_weight: "0.6", risk_max_open_positions: null });
+    expect(await screen.findByText(/v3 저장됨/)).toBeInTheDocument();
   });
 
-  it("rejects malformed symbol codes in the pinned list", async () => {
+  it("has no stock-era settings (market hours, symbol selection)", async () => {
     const { user } = renderDashboard({ stepUpUntil: "2099-01-01T00:00:00.000Z" });
     await openTab(user, "설정");
-    const pinned = await screen.findByLabelText("항상 포함 종목");
-    await user.clear(pinned);
-    await user.type(pinned, "0059;30");
-    expect(screen.getByText("형식이 맞지 않는 값이 있습니다.")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "변경 검토" })).toBeDisabled();
+    expect(await screen.findByLabelText("전체 최대 비중")).toHaveValue("1");
+    for (const label of ["장마감 청산", "신규 매수 마감", "선정 방식", "항상 포함 종목"]) {
+      expect(screen.queryByLabelText(label)).not.toBeInTheDocument();
+    }
   });
 
-  it("blocks a malformed time and reverts to the previous version after 2FA", async () => {
+  it("blocks a malformed number and reverts to the previous version after 2FA", async () => {
     let reverted = false;
     server.use(
       http.post("/api/trader/control/settings/revert", () => {
@@ -437,9 +387,9 @@ describe("TraderDashboard", () => {
     );
     const { user } = renderDashboard({ stepUpUntil: "2099-01-01T00:00:00.000Z" });
     await openTab(user, "설정");
-    const cutoff = await screen.findByLabelText("신규 매수 마감");
-    await user.clear(cutoff);
-    await user.type(cutoff, "3pm");
+    const weight = await screen.findByLabelText("전체 최대 비중");
+    await user.clear(weight);
+    await user.type(weight, "1,0");
     expect(screen.getByText("형식이 맞지 않는 값이 있습니다.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "변경 검토" })).toBeDisabled();
 
@@ -470,12 +420,12 @@ describe("TraderDashboard", () => {
   it("lists trader.env values that are ignored", async () => {
     server.use(
       http.get("/api/trader/status", () =>
-        HttpResponse.json({ ...mockTraderStatus, settings: { ...mockTraderStatus.settings, envIgnored: ["slippage_bps", "eod_exit"] } })
+        HttpResponse.json({ ...mockTraderStatus, settings: { ...mockTraderStatus.settings, envIgnored: ["slippage_bps", "risk_max_total_weight"] } })
       )
     );
     const { user } = renderDashboard();
     await openTab(user, "설정");
-    expect(await screen.findByText(/쓰이지 않는 값: 슬리피지, 장마감 청산/)).toBeInTheDocument();
+    expect(await screen.findByText(/쓰이지 않는 값: 슬리피지, 전체 최대 비중/)).toBeInTheDocument();
   });
 
   it("disables settings changes and warns when 2FA is off", async () => {

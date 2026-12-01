@@ -6,7 +6,8 @@
 ## 1. 한 줄 요약
 
 주식(토스·KRX) 자동매매를 **업비트 원화 코인 자동매매**로 바꾸는 중이다. 안전 장치는 재사용하고 시장 부분을 새로 만든다.
-P0(정리)·P1(시장 규칙)·P2(업비트 실시세)·**P3(전략: C2 주간 목표 비중)** 까지 끝났고, **다음은 P4(백엔드·화면)** 이다. 아직 **가상매매만** 하며 실주문 코드는 없다.
+P0(정리)·P1(시장 규칙)·P2(업비트 실시세)·P3(전략: C2 주간 목표 비중)·**P4(백엔드·화면)** 까지 끝났고, **다음은 P5(운영 전환)** 이다.
+**P4 는 feat/trader 에만 있고 main 에 없다** (2026-12-01 사용자 결정 (A): 운영 엔진이 아직 주식 엔진이라 P5 와 같이 main 에 반영한다). 아직 **가상매매만** 하며 실주문 코드는 없다.
 
 ## 2. 사용자 (작업 방식)
 
@@ -84,7 +85,10 @@ P0(정리)·P1(시장 규칙)·P2(업비트 실시세)·**P3(전략: C2 주간 �
   확인: GitHub Actions "Trader Engine" 또는 `curl https://api.github.com/repos/elfaka/PskHome/commits/<sha>/check-runs` → 실패면 `.../check-runs/<id>/annotations` 에 실패한 테스트 이름·메시지가 있다.
   이 문서 커밋은 `trader/**` 를 바꾸지 않아 Trader Engine CI 를 새로 돌리지 않는다.
 - **운영 엔진 서버는 아직 예전 주식 이미지로 가상매매 중이다. P5 전까지 엔진 배포(Trader Engine workflow_dispatch `deploy`)를 하지 않는다** — 새 엔진은 서버 설정 `TRADER_FEED=stocksim` 을 받지 않아 기동하지 않는다.
-- **`/trader` 화면에서 설정을 바꾸지 않는다 (P4 전까지)** — 백엔드·화면은 아직 엔진에서 뺀 설정 키(entry_cutoff·eod_exit·universe_*)를 보내서 엔진이 거부한다.
+- **`/trader` 운영 화면에서 설정을 바꾸지 않는다 (P5 전까지)** — 운영 백엔드·화면은 main(P3 까지)이라 예전 설정 키를 보내고, 운영 엔진은 주식 엔진이다.
+- **push 는 `git push origin feat/trader` 만** (P4 부터). main 반영(`feat/trader:main`)은 P5 에서 엔진 배포와 같이 한다 — main 에 넣으면 백엔드·프론트가 바로 배포된다.
+  Trader Engine CI 는 main push·PR 에서만 돈다 (feat/trader push 로는 안 돈다). 백엔드·프론트 테스트는 로컬에서 다 돈다.
+- **P3 커밋(e8955b0) 의 Trader Engine CI 결과 확인 필요** — 확인하려던 중 GitHub 비로그인 API 한도(시간당 60회)에 걸렸다. 새 MySQL 테스트 `tests/test_weekly_mysql.py` 가 처음 도는 커밋이다.
 - 로컬(개발 PC): Docker 가 응답하지 않아 MySQL 통합 테스트(`tests/*_mysql.py`)를 못 돌린다 → **CI 가 MySQL 테스트를 돌린다.** 로컬에서는 `pytest -q $(ls tests/test_*.py | grep -v _mysql)` + ruff + mypy.
 
 ## 8. 다음 할 일
@@ -94,15 +98,14 @@ P0(정리)·P1(시장 규칙)·P2(업비트 실시세)·**P3(전략: C2 주간 �
   `risk_max_order_value`·`risk_max_position_value` 를 그 이상으로 둬야 한다 (아니면 MAX_ORDER_VALUE 로 거부). 개발 PC `trader/.env` 에도 두 키를 넣어야 `trader run` 이 뜬다.
 - 검증과 다른 점: 검증은 코인마다 따로 굴렸지만 엔진은 전체 평가금액 / 종목 수 로 칸을 잡아, 두 코인을 보유 중이면 매주 밴드 밖으로 벌어질 때 50:50 쪽으로 다시 맞춘다.
 
-### P4 화면 (백엔드 `modules/trader` + 프론트 `/trader`)
-- 장 구간(`marketPhase` 09:00~15:30)·시세 끊김 경고 시간대 → 24시간
-- "N주" 문구·수량 표시(0.0012 가 "0" 으로 보임 — `formatDec` 소수 자리) → 소수 8자리
-- 종목 코드 검사(`KRW-BTC` 를 400 으로 거부하는 정규식: traderCharts·traderControl·프론트 settingsMeta)
-- 설정 검증 `TUNABLE_RULES`·프론트 `settingsMeta.ts` 에서 entry_cutoff·eod_exit·universe_* 제거, `risk_max_symbol_weight`·`risk_max_total_weight` 추가 (엔진 `control.TUNABLE` 과 같아야 한다)
-- 주간 판단 표시: C2 목표 비중·28일 수익률·지금 비중·late, C1·C3 그림자 목표 비중, "손절 없음 — 최대 낙폭 −50~−60% 감수" 안내
-- "오늘" = 자정 → KST 09:00 경계, 시간대 막대 24시간, 주식 활동 로그 문구(시장 폭·종목 선정) 정리
+### P4 화면 — 완료 (2026-12-01, feat/trader 에만)
+- 백엔드: 장 구간 제거·시세 끊김 경고 24시간, "오늘"·차트 거래일 KST 09:00(= UTC 자정), 마켓 코드 `KRW-XXX`, 설정 키를 엔진 TUNABLE 과 같게(예전 키는 저장·되돌리기 때 버림),
+  `GET /api/trader/weekly`(주간 판단), 점수 추이·종목 선정·시장 폭 제거, 전략 ID 에 숫자 허용(`c2_momentum` 을 400 으로 거부하던 정규식)
+- 프론트: 거래일·24시간 표시, `formatQty`(소수 8자리), 주간 판단 패널(손절 없음 안내 상시), 비중 한도 설정, 장중 시각·종목 선정 설정 제거, 시간대 막대 24시간, 마켓 이름(비트코인·이더리움)
+- 브라우저 확인은 못 했다 (로컬에 엔진 DB 가 없다) — P5 운영 전환 뒤 실제 화면으로 확인한다
 
 ### P5 운영 전환 (사용자가 실행하는 부분이 있다)
+- **feat/trader → main 반영** (P4 백엔드·화면이 이때 배포된다). 엔진 배포·DB 전환과 순서를 맞춘다
 - 새 DB `trader_crypto`·최소 권한 계정 SQL 작성 (`trader/db/` — **실행은 사용자**)
 - `server/trader.env.example` 코인용 (`TRADER_FEED=upbit`, `TRADER_PACE=realtime`, `TRADER_SYMBOLS=KRW-BTC,KRW-ETH`, `TRADER_BACKEND_BASE_URL=http://pskhome-be-1:8080`, 수수료 0.0005, 세율 0, `TRADER_STRATEGIES=c2_momentum,c1_trend,c3_vol`, 그림자 `c1_trend,c3_vol`, 비중 한도 0.5·1, 1회·종목 한도 ≥ 칸 크기)
 - `server/docker-compose-trader.yaml` 의 `TRADER_FEED: stocksim`·`TRADER_STOCKSIM_BASE_URL` 정리
@@ -116,7 +119,7 @@ P0(정리)·P1(시장 규칙)·P2(업비트 실시세)·**P3(전략: C2 주간 �
 ## 9. 작업할 때 알아 둘 것
 
 - **push 하면 백엔드·프론트는 자동 배포**된다 (`main` 의 backend/**·frontend/** 변경). 주식 엔진이 돌던 시절에는 장중 push 를 피했다 — 코인 엔진이 운영에 올라간 뒤에는 24시간이라 백엔드 재배포 순간 시세가 잠깐 끊긴다는 점만 알린다.
-- push 는 `git push origin feat/trader:main feat/trader` (두 브랜치를 같이).
+- push: P3 까지는 `git push origin feat/trader:main feat/trader`. **P4 부터 P5 전까지는 `git push origin feat/trader` 만** (7장).
 - 엔진 패키지의 네트워크는 `marketdata/backend_client.py` 하나, GET 만 (`tests/test_no_bypass.py` 가 막는다). 거래소에 직접 연결하지 않는다.
 - 업비트 호출 한도는 운영 서버 공인 IP 기준 — 백엔드 `modules/crypto/throttle.ts` 간격과 캐시를 지킨다. 429 는 `[upbit] 429 rate limited: <경로>` 로그.
 - 업비트 호가 단위 표(`market.TICKS`)는 착수 시점 공개 정보다 — **실계좌 전에 공식 문서로 다시 확인**.

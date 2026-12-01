@@ -30,7 +30,7 @@ export interface SettingGroup {
 export const SETTING_GROUPS: SettingGroup[] = [
   {
     title: "수수료·세금",
-    hint: "비율로 입력합니다 (0.015% → 0.00015). 실계좌 전에는 실제 요율로 맞춥니다.",
+    hint: "비율로 입력합니다 (0.05% → 0.0005, 업비트 원화 마켓 기본). 실계좌 전에는 실제 요율로 맞춥니다.",
     items: [
       {
         key: "commission_rate_buy",
@@ -52,7 +52,7 @@ export const SETTING_GROUPS: SettingGroup[] = [
         key: "sell_tax_rate",
         label: "매도 세율",
         unit: "rate",
-        meaning: "매도할 때만 붙는 세금 (비용 중 가장 큼)",
+        meaning: "매도할 때만 붙는 세금 (코인 매매는 0)",
         up: "짧게 자주 사고파는 매매에 특히 불리",
         down: "성과가 과대평가됨",
       },
@@ -93,15 +93,17 @@ export const SETTING_GROUPS: SettingGroup[] = [
   },
   {
     title: "위험 한도",
-    hint: "1회 매수 금액 ≤ 1회 주문 한도 ≤ 종목 보유 한도 여야 합니다. 보유분을 줄이는 매도는 한도로 막지 않습니다.",
+    hint:
+      "1회 매수 금액 ≤ 1회 주문 한도 ≤ 종목 보유 한도 여야 합니다. 보유분을 줄이는 매도는 한도로 막지 않습니다. " +
+      "주간 리밸런싱(C2) 매수 1건은 종목 칸(총자산 ÷ 종목 수)까지 커지므로 1회 주문 한도·종목 보유 한도를 칸 크기 이상으로 둡니다 (작으면 매수가 거부됨).",
     items: [
       {
         key: "strategy_order_value",
         label: "1회 매수 금액",
         unit: "krw",
-        meaning: "매수 신호 때 쓸 금액. 수량 = 금액 ÷ 현재가 (1주 미만 버림)",
+        meaning: "1분봉 신호 전략의 매수 1회 금액. 수량 = 금액 ÷ 현재가 (소수 8자리 버림). 주간 리밸런싱(C2)은 이 값을 쓰지 않음",
         up: "손익 폭 증가. 1회 주문 한도보다 크면 매수가 전부 거부됨",
-        down: "1주 가격보다 작으면 그 종목은 사지 못함",
+        down: "최소 주문 금액(5,000원)보다 작으면 사지 못함",
       },
       {
         key: "risk_max_order_value",
@@ -109,7 +111,7 @@ export const SETTING_GROUPS: SettingGroup[] = [
         unit: "krw",
         meaning: "주문 1건의 최대 금액 (전략 버그 방지)",
         up: "안전장치가 느슨해짐",
-        down: "1회 매수 금액보다 작으면 매수가 전부 거부됨",
+        down: "1회 매수 금액이나 주간 리밸런싱 칸 크기보다 작으면 매수가 거부됨",
       },
       {
         key: "risk_max_position_value",
@@ -140,8 +142,34 @@ export const SETTING_GROUPS: SettingGroup[] = [
     ],
   },
   {
-    title: "손절·목표가와 손익비",
-    hint: "손절가 = 진입가 − ATR × 손절 배수, 목표가 = 진입가 + ATR × 목표 배수 (ATR = 1분봉 14개 평균 변동폭).",
+    title: "주간 리밸런싱 비중 한도",
+    hint:
+      "주간 목표 비중 전략(C2)의 매수는 손익비 대신 이 한도로 검사합니다 (총자산 대비, 0 초과 1 이하). " +
+      "종목마다 총자산 ÷ 종목 수 를 담으므로 종목별 한도는 그 이상(2종목이면 0.5 이상), 전체는 1 로 둡니다. 종목별 ≤ 전체.",
+    items: [
+      {
+        key: "risk_max_symbol_weight",
+        label: "종목별 최대 비중",
+        unit: "ratio",
+        meaning: "한 종목의 보유 + 미체결 매수 + 이번 주문이 총자산에서 차지할 수 있는 최대 비율",
+        up: "한 종목에 더 많이 담길 수 있음",
+        down: "종목 칸(총자산 ÷ 종목 수)보다 작으면 칸을 다 채우지 못하고 매수가 거부됨",
+      },
+      {
+        key: "risk_max_total_weight",
+        label: "전체 최대 비중",
+        unit: "ratio",
+        meaning: "모든 보유 + 미체결 매수 + 이번 주문이 총자산에서 차지할 수 있는 최대 비율",
+        up: "1 이면 현금을 다 쓸 수 있음 (최대)",
+        down: "1 보다 작으면 두 종목이 모두 보유 신호일 때 뒤 종목 매수가 거부될 수 있음",
+      },
+    ],
+  },
+  {
+    title: "손절·목표가와 손익비 (1분봉 신호 전략)",
+    hint:
+      "1분봉 신호 전략 매수에만 적용합니다. 손절가 = 진입가 − ATR × 손절 배수, 목표가 = 진입가 + ATR × 목표 배수 (ATR = 1분봉 14개 평균 변동폭). " +
+      "주간 리밸런싱(C2)은 손절·목표가가 없습니다.",
     items: [
       {
         key: "risk_atr_stop_mult",
@@ -174,64 +202,6 @@ export const SETTING_GROUPS: SettingGroup[] = [
         meaning: "매도·매수 호가 차이가 이보다 크면 매수하지 않음",
         up: "호가가 벌어진(유동성 낮은) 순간에도 매수함",
         down: "매수 기회가 줄어듦",
-      },
-    ],
-  },
-  {
-    title: "종목 선정",
-    hint: "자동은 매일 장 시작 전(08:50)에 외국인·기관 순매수 상위에서 고릅니다 (ETF·거래정지·1주가 1회 매수 금액보다 비싼 종목·상한가 근접 제외). 보유 종목은 목록에서 빠져도 청산할 때까지 계속 봅니다.",
-    items: [
-      {
-        key: "universe_mode",
-        label: "선정 방식",
-        unit: "enum",
-        meaning: "고정: 서버 trader.env 의 종목만 / 자동: 매일 순매수 상위에서 고름 (실시세일 때만)",
-        up: "자동: 수급이 몰리는 종목을 따라가지만 매일 종목이 바뀜",
-        down: "고정: 같은 종목만 보므로 신호 성과를 비교하기 쉬움",
-        options: [
-          { value: "fixed", label: "고정 (trader.env)" },
-          { value: "auto", label: "자동 (순매수 상위)" },
-        ],
-      },
-      {
-        key: "universe_max_symbols",
-        label: "최대 종목 수",
-        unit: "count",
-        meaning: "자동 선정으로 볼 종목 수 (1~10, 항상 포함 종목 포함)",
-        up: "기회가 늘지만 시세 호출이 늘어남 (종목마다 3초에 2번)",
-        down: "호출이 줄고 몇 종목에 집중",
-      },
-      {
-        key: "universe_pinned",
-        label: "항상 포함 종목",
-        unit: "symbols",
-        meaning: "순위와 상관없이 자동 선정에 늘 넣을 종목 코드 (쉼표로 구분)",
-        up: "넣을수록 순위로 고르는 자리가 줄어듦",
-        down: "비우면 모두 순위로 고름",
-        emptyLabel: "없음",
-        placeholder: "예: 005930,000660",
-      },
-    ],
-  },
-  {
-    title: "장중 시각",
-    hint: "KST, HH:MM 으로 입력합니다. 비우면 끕니다. 장 시작 ≤ 신규 매수 마감 ≤ 장마감 청산 ≤ 장 마감이어야 합니다.",
-    items: [
-      {
-        key: "entry_cutoff",
-        label: "신규 매수 마감",
-        unit: "time",
-        meaning: "이 시각 이후로는 새로 사지 않음 (매도·청산은 계속)",
-        up: "늦추면: 장 막판에 들어가 청산까지 시간이 짧은 매수가 생김",
-        down: "당기면: 오후 매수 기회가 줄어듦",
-      },
-      {
-        key: "eod_exit",
-        label: "장마감 청산",
-        unit: "time",
-        meaning: "이 시각에 보유분을 모두 시장가로 정리 (다음 날로 넘기지 않음)",
-        up: "늦추면: 마감 직전 유동성이 줄어 불리하게 체결될 수 있음",
-        down: "당기면: 오른 종목도 일찍 정리됨",
       },
     ],
   },

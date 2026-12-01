@@ -216,9 +216,9 @@ Express 5 + TypeScript(NodeNext ESM) 앱. 모듈:
 - `trader/` — Python 엔진 (코인 전환 중). 시세 → 전략 → 위험 관리 → 주문 게이트웨이 → Broker(PaperBroker). 운영 MySQL 의 전용 DB(주식 시절 `trader`, 코인은 새 DB 예정) + 최소 권한 계정.
   운영 compose 는 `server/docker-compose-trader.yaml`(엔진만, 포트 없음, `server/trader.env`). 서버 배포는 수동(workflow_dispatch).
 - 백엔드 `modules/trader` — `/api/trader/**` 본인 ID/비밀번호 + 2단계 인증(Google Authenticator, `TRADER_TOTP_SECRET`) 로그인 (Google 로그인과 별개).
-- 프론트 `/trader` — 로그인 게이트 + 대시보드(상태 바·핵심 숫자·종목 차트·지표·점수 추이·낙폭·전략·보유/주문·활동 로그·리스크) + 설정. 화면 전체 폭을 쓴다.
+- 프론트 `/trader` — 로그인 게이트 + 대시보드(상태 바·핵심 숫자·주간 판단·종목 차트·지표·낙폭·전략·보유/주문·활동 로그·리스크) + 설정. 화면 전체 폭을 쓴다.
   백엔드가 엔진 DB 를 `trader_web` 계정으로 조회하고, 화면 조작(긴급 정지·재개·전략 켜기/끄기·설정)은 `engine_state` 에 써서 엔진이 약 5초 안에 반영한다.
-  수수료·한도·진입 마감 등 운영 설정은 DB(`engine_state` `settings`)가 원본이다. trader.env 는 접속·실행 정보만 (첫 기동 때 한 번 옮긴다).
+  수수료·한도·비중 한도 등 운영 설정은 DB(`engine_state` `settings`)가 원본이다. trader.env 는 접속·실행 정보만 (첫 기동 때 한 번 옮긴다).
   종목은 고정(TRADER_SYMBOLS). 동시 보유 종목 수 한도가 있다.
   위험이 커지는 조작은 2단계 인증 필수. `trader_web` 쓰기 권한은 `trader/db/grant_web_control.sql` (사용자가 실행).
 - 엔진 판단 구조: 전략 판단 → 위험 관리 → 주문 게이트웨이. 코인 첫 주문 전략은 검증을 통과한 C2 시계열 모멘텀(주 1회) 예정 (`trader/CLAUDE.md`).

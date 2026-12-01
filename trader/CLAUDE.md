@@ -77,8 +77,8 @@ trader/
 
 `/trader` (로그인 + 2단계 인증) — 백엔드가 이 DB 를 `trader_web` 으로 읽어 보여준다. 엔진과 직접 통신하지 않는다.
 **스키마를 바꾸면 `backend/src/modules/trader/traderDashboard.service.ts`·`traderStatus.service.ts`·`traderCharts.service.ts` 도 함께 고친다.**
-화면 그래프가 읽는 것: 판단 기록 `inputs.indicators`(VWAP·SMA20·RSI 등)·`inputs.components`·`inputs.parts`, `risk_reason` 의 `"코드: 메시지"` 형식,
-점수 기준선(백엔드 `SCORE_THRESHOLDS`). 장 구간·"주" 표기·종목 코드 형식 등 주식 전제는 P4 에서 코인용으로 바꾼다.
+화면 그래프가 읽는 것: 판단 기록 `inputs.indicators`(VWAP·SMA20·RSI 등), `risk_reason` 의 `"코드: 메시지"` 형식,
+주간 판단 `inputs.target_weight`·`return_28d`·`current_weight`·`late`·`delay_minutes`·`week`·`decision_day` (백엔드 `traderCharts.getWeekly`). P4 에서 화면을 코인용으로 바꿨다 (24시간·거래일 09:00·수량 8자리·KRW-XXX).
 
 화면 조작은 `engine_state`(키-값) 를 거친다. 엔진은 감시 루프(`health_check_seconds`, 기본 5초)마다 읽는다.
 
@@ -94,7 +94,8 @@ trader/
 - **운영 설정(`TUNABLE`)은 DB 가 원본이다** (2026-11-27 사용자 결정): 수수료·세율·원 단위 처리·슬리피지·체결 비율·1회 매수 금액·
   위험 한도 3종·ATR 배수·최소 손익비·최대 스프레드·동시 보유 종목 수·리밸런싱 비중 한도 2종(P3). 모두 재시작 없이 적용된다.
   목록은 백엔드 `traderControl.service.ts` 의 `TUNABLE_RULES`, 프론트 `lib/trader/settingsMeta.ts` 와 같아야 한다.
-  **P1 에서 엔진 쪽에서 `entry_cutoff`·`eod_exit`·`universe_*` 를 뺐고, P3 에서 `risk_max_symbol_weight`·`risk_max_total_weight` 를 더했다 — 백엔드·화면은 P4 에서 맞춘다. 그 전에 화면에서 설정을 바꾸면 엔진이 거부한다.**
+  P1 에서 `entry_cutoff`·`eod_exit`·`universe_*` 를 뺐고 P3 에서 `risk_max_symbol_weight`·`risk_max_total_weight` 를 더했다 — 백엔드·화면은 P4 에서 맞췄다 (백엔드 테스트가 목록을 비교한다).
+  **P4 는 아직 main 에 없다 (feat/trader 만, P5 와 같이 반영).** 그 전까지 운영 화면은 예전 백엔드라 설정을 바꾸지 않는다.
 - 기동 순서 (`app.build_engine` → `control.resolve_settings`): trader.env 로 DB 접속 → 인스턴스 락 → DB `settings` 읽기.
   없으면 trader.env 값 + 예전 `settings_overrides` 를 합쳐 검증 후 version 1 로 저장(`SETTINGS_SEEDED`). 그것도 안 되면 기동하지 않는다.
   있으면 DB 값을 쓰고 trader.env 의 같은 키는 무시한다(경고 로그 + `env_ignored`). 최신 값이 검증에 실패하면 `previous` 로 뜬다.
@@ -136,10 +137,10 @@ trader/
 17. 지연·집계 데이터는 데이터 시각과 함께 다루고, 오래되면 쓰지 않는다.
 18. 시장 규칙(호가 단위·최소 주문·수량 자릿수·하루 경계)은 `market.py` 한곳에만 둔다. 업비트 호가 단위 표는 실계좌 전에 공식 문서로 다시 확인한다.
 
-## 아직 주식 전제가 남은 곳 (P4 에서 고친다)
+## 화면 (P4 완료, 2026-12-01 — feat/trader 에만 있다)
 
-- 백엔드 `/api/trader/**`: 장 구간(`marketPhase` 09:00~15:30)·시세 끊김 경고 시간대·"N주" 문구·종목 코드 형식(`KRW-BTC` 를 400 으로 거부)·설정 검증(`TUNABLE_RULES` 의 entry_cutoff·eod_exit·universe_* 제거, 비중 한도 2종 추가)·"오늘" 이 자정 기준
-- 프론트 `/trader`: 장 구간 표시·시간대 막대(09:00~15:30)·수량 소수 자리(0.0012 가 "0" 으로 보임)·설정 화면 문구
+- 백엔드 `/api/trader/**`: 장 구간 제거(24시간, 시세 끊김 경고 언제든)·"오늘" KST 09:00(UTC 자정)·마켓 코드 `KRW-XXX`·설정 키 엔진과 같게·주간 판단 `GET /api/trader/weekly`·점수/종목 선정 API 제거
+- 프론트 `/trader`: 거래일·24시간 표시·수량 `formatQty`(8자리)·주간 판단 패널(손절 없음 안내)·비중 한도 설정·시간대 막대 24시간
 
 ## 작업 규칙
 

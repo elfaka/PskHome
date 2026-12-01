@@ -76,7 +76,7 @@ export const mockTraderSummary = {
   maxPositionValue: "5000000",
   positions: [
     {
-      symbol: "005930", qty: "14.000000", avgPrice: "70100.0000", lastPrice: "70100.0000",
+      symbol: "KRW-BTC", qty: "0.00700000", avgPrice: "140200000.0000", lastPrice: "140200000.0000",
       lastPriceAt: "2026-11-26T06:19:50.000Z", marketValue: "981400.0000", unrealizedPnl: "-1400.0000", realizedPnl: "0.0000",
       weight: "0.097111", limitUsage: "0.196280",
     },
@@ -122,25 +122,24 @@ export const mockTraderDecisions = [
 ];
 
 const TUNED_BASE = {
-  commission_rate_buy: "0.00015", commission_rate_sell: "0.00015", sell_tax_rate: "0.002", fee_rounding: "down",
-  slippage_bps: "5", participation_rate: "0.1", strategy_order_value: "2000000", risk_max_order_value: "2500000",
-  risk_max_position_value: "5000000", risk_daily_loss_limit: "300000", risk_atr_stop_mult: "1.5",
+  commission_rate_buy: "0.0005", commission_rate_sell: "0.0005", sell_tax_rate: "0", fee_rounding: "down",
+  slippage_bps: "5", participation_rate: "0.1", strategy_order_value: "2000000", risk_max_order_value: "6000000",
+  risk_max_position_value: "6000000", risk_daily_loss_limit: "300000", risk_atr_stop_mult: "1.5",
   risk_atr_take_mult: "3", risk_min_risk_reward: "1.5", risk_max_spread_bps: "30",
-  entry_cutoff: "15:00:00", eod_exit: "15:15:00",
-  universe_mode: "auto", universe_max_symbols: "10", universe_pinned: "005930", risk_max_open_positions: "3",
+  risk_max_open_positions: "3", risk_max_symbol_weight: "0.5", risk_max_total_weight: "1",
 };
 
 export const mockTraderStatus = {
   serverTime: "2026-11-26T01:00:00.000Z",
   engine: {
     state: "running", heartbeatAt: "2026-11-26T00:59:58.000Z", startedAt: "2026-11-26T00:00:00.000Z",
-    mode: "paper", feed: "stocksim", dbOk: true, dataIssues: {},
+    mode: "paper", feed: "upbit", dbOk: true, dataIssues: {},
   },
   killswitch: { halted: false, reason: null, updatedAt: null, updatedBy: null },
   lastQuoteAt: "2026-11-26T00:59:57.000Z",
-  lastQuoteBySymbol: { "005930": "2026-11-26T00:59:57.000Z" },
-  marketOpen: true,
-  marketPhase: "continuous",
+  lastQuoteBySymbol: { "KRW-BTC": "2026-11-26T00:59:57.000Z" },
+  tradeDate: "2026-11-26",
+  symbols: ["KRW-BTC", "KRW-ETH"],
   switches: {},
   settings: {
     ready: true,
@@ -155,43 +154,62 @@ export const mockTraderStatus = {
     previousVersion: 1,
     envIgnored: [],
     info: {
-      mode: "paper", feed: "stocksim", account: "paper-default", symbols: ["005930", "000660"],
-      strategies: [{ id: "ma_cross", shadow: false }, { id: "intraday_score", shadow: true }],
-      paper_initial_cash: "10000000", bar_interval_seconds: 60, market_open: "09:00:00", market_close: "15:20:00",
+      mode: "paper", feed: "upbit", account: "paper-default", symbols: ["KRW-BTC", "KRW-ETH"],
+      strategies: [{ id: "c2_momentum", shadow: false }, { id: "c1_trend", shadow: true }, { id: "c3_vol", shadow: true }],
+      paper_initial_cash: "10000000", bar_interval_seconds: 60,
     },
-  },
-  universe: {
-    date: "2026-11-26",
-    mode: "auto",
-    source: "rankings",
-    at: "2026-11-25T23:50:00.000Z",
-    symbols: [
-      { symbol: "005930", name: "삼성전자", score: null, foreigner: null, institution: null, pinned: true },
-      { symbol: "000660", name: "SK하이닉스", score: "35012345678", foreigner: "30000000000", institution: "5012345678", pinned: false },
-    ],
-    excluded: [{ symbol: "069500", name: "KODEX 200", reason: "주식 아님 (ETF)" }],
-    watching: ["005930", "000660", "035420"],
   },
   alerts: [],
 };
 
 export const mockTraderStrategies = [
   {
-    id: "ma_cross", shadow: false, enabled: true,
-    today: { decisions: 120, signals: 3, orders: 1, fills: 1, rejected: 2 },
-    lastDecisionAt: "2026-11-26T00:59:00.000Z",
+    id: "c2_momentum", shadow: false, enabled: true,
+    today: { decisions: 2, signals: 1, orders: 1, fills: 1, rejected: 0 },
+    lastDecisionAt: "2026-11-26T00:01:01.000Z",
     recent: [
-      { ts: "2026-11-26T00:58:00.000Z", symbol: "005930", action: "HOLD", riskResult: null },
-      { ts: "2026-11-26T00:59:00.000Z", symbol: "005930", action: "BUY", riskResult: "APPROVED" },
+      { ts: "2026-11-26T00:01:01.000Z", symbol: "KRW-ETH", action: "HOLD", riskResult: null },
+      { ts: "2026-11-26T00:01:01.000Z", symbol: "KRW-BTC", action: "BUY", riskResult: "APPROVED" },
     ],
   },
   {
-    id: "intraday_score", shadow: true, enabled: true,
-    today: { decisions: 120, signals: 5, orders: 0, fills: 0, rejected: 0 },
-    lastDecisionAt: "2026-11-26T00:59:00.000Z",
-    recent: [{ ts: "2026-11-26T00:59:00.000Z", symbol: "005930", action: "BUY", riskResult: "SHADOW" }],
+    id: "c1_trend", shadow: true, enabled: true,
+    today: { decisions: 2, signals: 0, orders: 0, fills: 0, rejected: 0 },
+    lastDecisionAt: "2026-11-26T00:01:01.000Z",
+    recent: [{ ts: "2026-11-26T00:01:01.000Z", symbol: "KRW-BTC", action: "HOLD", riskResult: "SHADOW" }],
   },
 ];
+
+export const mockTraderWeekly = {
+  nextDecisionAt: "2026-11-30T00:00:00.000Z",
+  rows: [
+    {
+      id: 12, ts: "2026-11-23T00:01:01.000Z", strategyId: "c2_momentum", symbol: "KRW-BTC", shadow: false, action: "BUY",
+      reason: "28일 수익률 +6.10% → 보유; 목표 1 · 지금 0.0000 → 매수", riskResult: "APPROVED", riskReason: null,
+      targetWeight: "1", currentWeight: "0.0000", return28d: "0.061000", late: false, delayMinutes: 1, week: "2026-11-23", decisionDay: "2026-11-22",
+    },
+    {
+      id: 5, ts: "2026-11-16T03:10:00.000Z", strategyId: "c2_momentum", symbol: "KRW-BTC", shadow: false, action: "HOLD",
+      reason: "28일 수익률 -2.00% → 현금; 목표 0 · 지금 0 — 밴드 0.10 안", riskResult: null, riskReason: null,
+      targetWeight: "0", currentWeight: "0.0000", return28d: "-0.020000", late: true, delayMinutes: 190, week: "2026-11-16", decisionDay: "2026-11-15",
+    },
+    {
+      id: 13, ts: "2026-11-23T00:01:01.000Z", strategyId: "c2_momentum", symbol: "KRW-ETH", shadow: false, action: "HOLD",
+      reason: "28일 수익률 -4.00% → 현금; 목표 0 · 지금 0 — 밴드 0.10 안", riskResult: null, riskReason: null,
+      targetWeight: "0", currentWeight: "0.0000", return28d: "-0.040000", late: false, delayMinutes: 1, week: "2026-11-23", decisionDay: "2026-11-22",
+    },
+    {
+      id: 14, ts: "2026-11-23T00:01:01.000Z", strategyId: "c1_trend", symbol: "KRW-BTC", shadow: true, action: "HOLD",
+      reason: "종가 > 200일선 → 목표 1", riskResult: "SHADOW", riskReason: "그림자 전략 — 목표 비중만 기록",
+      targetWeight: "1", currentWeight: null, return28d: null, late: false, delayMinutes: 1, week: "2026-11-23", decisionDay: "2026-11-22",
+    },
+    {
+      id: 15, ts: "2026-11-23T00:01:01.000Z", strategyId: "c3_vol", symbol: "KRW-BTC", shadow: true, action: "HOLD",
+      reason: "변동성 타깃 → 목표 0.7312", riskResult: "SHADOW", riskReason: "그림자 전략 — 목표 비중만 기록",
+      targetWeight: "0.7312", currentWeight: null, return28d: null, late: false, delayMinutes: 1, week: "2026-11-23", decisionDay: "2026-11-22",
+    },
+  ],
+};
 
 const act = (a: Record<string, unknown>) => ({
   code: null, strategyId: null, by: null, diff: null, detail: null, groupKey: String(a.id), ...a,
@@ -215,8 +233,8 @@ export const mockTraderActivity = [
     message: "엔진이 설정 적용 (v2)",
   }),
   act({
-    id: "fill-1", ts: "2026-11-26T00:31:10.000Z", level: "info", source: "fill", kind: "BUY", symbol: "005930",
-    category: "trade", title: "매수 체결", detail: "13주 × 70,171원", strategyId: "ma_cross", message: "매수 체결 · 13주 × 70,171원",
+    id: "fill-1", ts: "2026-11-26T00:31:10.000Z", level: "info", source: "fill", kind: "BUY", symbol: "KRW-BTC",
+    category: "trade", title: "매수 체결", detail: "0.0012 × 140,171,000원", strategyId: "c2_momentum", message: "매수 체결 · 0.0012 × 140,171,000원",
   }),
   act({
     id: "event-1", ts: "2026-11-26T00:20:00.000Z", level: "warn", source: "event", kind: "DATA_GAP", symbol: "000660",
@@ -225,41 +243,21 @@ export const mockTraderActivity = [
 ];
 
 export const mockTraderChart = {
-  symbol: "005930",
+  symbol: "KRW-BTC",
   interval: 60,
   tradeDate: "2026-11-26",
-  symbols: ["005930", "000660"],
+  symbols: ["KRW-BTC", "KRW-ETH"],
   bars: [
     { t: "2026-11-26T00:30:00.000Z", o: "70000.0000", h: "70200.0000", l: "69900.0000", c: "70100.0000", v: "1200.000000" },
     { t: "2026-11-26T00:31:00.000Z", o: "70100.0000", h: "70300.0000", l: "70000.0000", c: "70200.0000", v: "900.000000" },
   ],
   lines: [{ t: "2026-11-26T00:31:00.000Z", vwap: "70050.5", sma20: "69980.25" }],
-  fills: [{ t: "2026-11-26T00:31:00.000Z", ts: "2026-11-26T00:31:10.000Z", side: "BUY", qty: "13.000000", price: "70171.0000", strategyId: "ma_cross" }],
+  fills: [{ t: "2026-11-26T00:31:00.000Z", ts: "2026-11-26T00:31:10.000Z", side: "BUY", qty: "0.00120000", price: "70171.0000", strategyId: "c2_momentum" }],
   signals: [{ t: "2026-11-26T00:31:00.000Z", ts: "2026-11-26T00:31:00.100Z", strategyId: "ma_cross", action: "BUY", shadow: false, riskResult: "APPROVED" }],
-  position: { qty: "13.000000", avgPrice: "70171.0000", stopLoss: "69400.0000", takeProfit: "71600.0000" },
+  position: { qty: "0.00120000", avgPrice: "70171.0000", stopLoss: null, takeProfit: null },
   indicators: {
     barTs: "2026-11-26T00:31:00.000Z", close: "70200", vwap: "70050.5", vwapGap: "0.002134", sma20: "69980.25",
     rsi14: "72.4", macdHist: "-12.5", atr14: "310.2", volumeRatio: "1.8200",
-  },
-};
-
-export const mockTraderScores = {
-  symbol: "005930",
-  tradeDate: "2026-11-26",
-  thresholds: { buy: "80", watch: "65", exit: "30" },
-  points: [
-    { t: "2026-11-26T00:30:00.000Z", action: "WAIT", total: "42.00", price: "12", context: "30", issue: "0" },
-    { t: "2026-11-26T00:31:00.000Z", action: "WAIT", total: "57.00", price: "22", context: "35", issue: "0" },
-  ],
-  latest: {
-    ts: "2026-11-26T00:31:00.100Z",
-    parts: {
-      technical: { points: "22", max: "30", note: "VWAP 위, 거래량 1.8배", available: true },
-      flow: { points: "15", max: "25", note: "순매수: 외국인, 기관", available: true },
-      market: { points: "14", max: "20", note: "코스피 +0.32%", available: true },
-      global: { points: "0", max: "15", note: "VIX 데이터 없음·지연", available: false },
-      news: { points: "0", max: "10", note: "뉴스·공시 해석 없음 (3단계)", available: false },
-    },
   },
 };
 
@@ -302,7 +300,7 @@ export const handlers = [
     })
   ),
   http.get("/api/trader/chart", () => HttpResponse.json(mockTraderChart)),
-  http.get("/api/trader/scores", () => HttpResponse.json(mockTraderScores)),
+  http.get("/api/trader/weekly", () => HttpResponse.json(mockTraderWeekly)),
   http.get("/api/trader/stats", () => HttpResponse.json(mockTraderStats)),
   http.get("/api/trader/strategies", () => HttpResponse.json(mockTraderStrategies)),
   http.get("/api/trader/activity", () => HttpResponse.json(mockTraderActivity)),
@@ -316,7 +314,7 @@ export const handlers = [
   http.get("/api/trader/performance", () =>
     HttpResponse.json([
       {
-        strategyId: "intraday_score", action: "BUY", horizon: "5m", count: 4,
+        strategyId: "ma_cross", action: "BUY", horizon: "5m", count: 4,
         avgReturnPct: "0.001234", winRate: "0.75", avgMfePct: "0.004", avgMaePct: "-0.002", pending: 1,
       },
     ])

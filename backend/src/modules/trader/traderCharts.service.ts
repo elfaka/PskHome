@@ -1,11 +1,11 @@
 import { traderQuery, utcIso } from "./traderDb.js";
-import type { TraderChart, TraderIndicators, TraderScorePart, TraderScores, TraderStats, TraderTripStats } from "./trader.types.js";
+import type { TraderChart, TraderIndicators, TraderStats, TraderTripStats, TraderWeekly } from "./trader.types.js";
 
 /**
- * 그래프·지표 — 종목 차트, 점수 추이, 오늘 통계. 엔진 DB 를 SELECT 로만 읽는다.
+ * 그래프·지표 — 종목 차트, 주간 판단, 오늘 통계. 엔진 DB 를 SELECT 로만 읽는다.
  *
  * - 금액·비율은 SQL DECIMAL 로 계산해 문자열로 내려보낸다 (JS number 로 계산하지 않는다)
- * - "오늘"·거래일은 KST. DB 시각은 UTC 이므로 CONVERT_TZ 로 경계를 만든다 (이름 대신 오프셋이라 시간대 테이블이 필요 없다)
+ * - "오늘"·거래일은 엔진과 같이 KST 09:00 에 바뀐다. KST 09:00 = UTC 00:00 이라 DB(UTC) 의 날짜가 곧 거래일이다
  * - 봉 구간 계산은 UNIX_TIMESTAMP 대신 TIMESTAMPDIFF 를 쓴다 (세션 시간대의 영향을 받지 않는다)
  */
 
@@ -18,11 +18,11 @@ const reqStr = (v: unknown): string => String(v ?? "");
 export const CHART_INTERVALS = [60, 300] as const;
 export type ChartInterval = (typeof CHART_INTERVALS)[number];
 
-/** 엔진 scoring/combine.py 의 CombinationRule 기본값 — 바꾸면 함께 고친다 */
-export const SCORE_THRESHOLDS = { buy: "80", watch: "65", exit: "30" } as const;
+/** 업비트 원화 마켓 코드 (엔진 trader.market.SYMBOL_PATTERN 과 같다) */
+export const SYMBOL_PATTERN = /^KRW-[A-Z0-9]{2,10}$/;
 
 export function isSymbol(v: unknown): v is string {
-  return typeof v === "string" && /^[A-Za-z0-9]{1,16}$/.test(v);
+  return typeof v === "string" && SYMBOL_PATTERN.test(v);
 }
 
 export function parseInterval(v: unknown): ChartInterval | null {
@@ -42,9 +42,9 @@ function bucket(col: string): string {
   return `DATE_ADD('2000-01-01', INTERVAL (TIMESTAMPDIFF(SECOND, '2000-01-01', ${col}) DIV ?) * ? SECOND)`;
 }
 
-/** KST 날짜 경계 (UTC). t 가 속한 KST 거래일의 00:00 */
-const KST_DAY_START = (expr: string) => `CONVERT_TZ(DATE(CONVERT_TZ(${expr}, '+00:00', '+09:00')), '+09:00', '+00:00')`;
-const TODAY_UTC = KST_DAY_START("UTC_TIMESTAMP()");
+/** 거래일 시작 (UTC). t 가 속한 거래일(KST 09:00 ~ 다음 날 08:59)의 시작 = UTC 자정 */
+const DAY_START = (expr: string) => `CAST(DATE(${expr}) AS DATETIME)`;
+const TODAY_UTC = DAY_START("UTC_TIMESTAMP()");
 
 async function accountId(name: string): Promise<number | null> {
   const [r] = await traderQuery<Row>("SELECT id FROM accounts WHERE name = ?", [name]);
@@ -87,8 +87,8 @@ function indicatorsOf(r: Row | undefined): TraderIndicators | null {
 const HAS_INDICATORS = "JSON_TYPE(JSON_EXTRACT(inputs, '$.indicators')) = 'OBJECT'";
 
 /**
- * 종목 차트 — 그 종목 봉이 있는 마지막 거래일(KST) 하루치.
- * 장이 끝난 뒤·주말에도 마지막 거래일을 보여준다.
+ * 종목 차트 — 그 종목 봉이 있는 마지막 거래일 하루치 (KST 09:00 부터 24시간).
+ * 시세가 끊겨 있어도 마지막 거래일을 보여준다.
  */
 export async function getChart(accountName: string, symbol: string, interval: ChartInterval): Promise<TraderChart> {
   const symbols = await symbolList();
@@ -109,7 +109,7 @@ export async function getChart(accountName: string, symbol: string, interval: Ch
     [symbol]
   );
   const [day] = await traderQuery<Row>(
-    `SELECT ${KST_DAY_START("MAX(start_ts)")} AS d0, DATE(CONVERT_TZ(MAX(start_ts), '+00:00', '+09:00')) AS kst
+    `SELECT ${DAY_START("MAX(start_ts)")} AS d0, DATE(MAX(start_ts)) AS kst
        FROM bars WHERE symbol = ? AND interval_s = ?`,
     [symbol, interval]
   );
@@ -212,66 +212,61 @@ async function positionOf(accountName: string, symbol: string): Promise<TraderCh
   return { qty: reqStr(r.qty), avgPrice: reqStr(r.avg_price), stopLoss: str(r.stop_loss), takeProfit: str(r.take_profit) };
 }
 
-const PART_KEYS = ["technical", "flow", "market", "global", "news"] as const;
+/** 엔진 주간 목표 비중 전략 (trader/src/trader/strategy/weekly.py) — C2 주문, C1·C3 그림자 */
+export const WEEKLY_STRATEGIES = ["c2_momentum", "c1_trend", "c3_vol"] as const;
 
-/** 점수 전략(intraday_score) 의 합계·구성 점수 추이 — 그 종목 판단이 있는 마지막 거래일 */
-export async function getScores(symbol: string): Promise<TraderScores> {
-  const base: TraderScores = { symbol, tradeDate: null, thresholds: { ...SCORE_THRESHOLDS }, points: [], latest: null };
-  const [day] = await traderQuery<Row>(
-    `SELECT ${KST_DAY_START("MAX(bar_ts)")} AS d0, DATE(CONVERT_TZ(MAX(bar_ts), '+00:00', '+09:00')) AS kst
-       FROM strategy_decisions WHERE strategy_id = 'intraday_score' AND symbol = ?`,
-    [symbol]
-  );
-  const d0 = str(day?.d0);
-  if (!d0) return base;
+/** 다음 주간 판단 시각 — 다음 월요일 09:00 KST (= 월요일 00:00 UTC) */
+export function nextWeeklyDecision(now: Date): string {
+  const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+  const daysToMonday = (8 - d.getUTCDay()) % 7 || 7;
+  d.setUTCDate(d.getUTCDate() + daysToMonday);
+  return d.toISOString();
+}
+
+const bool = (v: unknown): boolean => v === true || v === 1 || v === "true" || v === "1";
+const intOrNull = (v: unknown): number | null => (v == null || v === "" ? null : Number(v));
+
+/**
+ * 주간 판단 — 전략·마켓마다 최근 판단 historyPerGroup 개 (최신부터).
+ * 판단 기록 inputs: target_weight·return_28d·current_weight·late·delay_minutes·week·decision_day (엔진 engine._weekly_decide)
+ */
+export async function getWeekly(now = new Date(), historyPerGroup = 12): Promise<TraderWeekly> {
+  const ids = [...WEEKLY_STRATEGIES];
   const rows = await traderQuery<Row>(
-    `SELECT id, ts, bar_ts, action, score,
-            ${jsonVal("$.components.price.points")} AS p_price,
-            ${jsonVal("$.components.context.points")} AS p_context,
-            ${jsonVal("$.components.issue.points")} AS p_issue
-       FROM strategy_decisions
-      WHERE strategy_id = 'intraday_score' AND symbol = ? AND bar_ts >= ? AND bar_ts < DATE_ADD(?, INTERVAL 1 DAY)
-      ORDER BY bar_ts, id LIMIT 1000`,
-    [symbol, d0, d0]
+    `SELECT * FROM (
+       SELECT id, ts, strategy_id, symbol, action, reason, risk_result, risk_reason, shadow,
+              ${jsonVal("$.target_weight")} AS target_weight,
+              ${jsonVal("$.current_weight")} AS current_weight,
+              ${jsonVal("$.return_28d")} AS return_28d,
+              ${jsonVal("$.late")} AS late,
+              ${jsonVal("$.delay_minutes")} AS delay_minutes,
+              ${jsonVal("$.week")} AS week,
+              ${jsonVal("$.decision_day")} AS decision_day,
+              ROW_NUMBER() OVER (PARTITION BY strategy_id, symbol ORDER BY id DESC) AS rn
+         FROM strategy_decisions WHERE strategy_id IN (${ids.map(() => "?").join(",")})
+     ) x WHERE rn <= ? ORDER BY strategy_id, symbol, id DESC`,
+    [...ids, historyPerGroup]
   );
-  const [last] = await traderQuery<Row>(
-    `SELECT ts, JSON_EXTRACT(inputs, '$.parts') AS parts FROM strategy_decisions
-      WHERE strategy_id = 'intraday_score' AND symbol = ? ORDER BY id DESC LIMIT 1`,
-    [symbol]
-  );
-  let parts: unknown = last?.parts ?? null;
-  if (typeof parts === "string") {
-    try {
-      parts = JSON.parse(parts);
-    } catch {
-      parts = null;
-    }
-  }
-  const latestParts: Record<string, TraderScorePart> = {};
-  if (parts && typeof parts === "object") {
-    for (const k of PART_KEYS) {
-      const p = (parts as Record<string, Record<string, unknown> | undefined>)[k];
-      if (!p) continue;
-      latestParts[k] = {
-        points: str(p.points),
-        max: str(p.max),
-        note: reqStr(p.note),
-        available: Boolean(p.available),
-      };
-    }
-  }
   return {
-    ...base,
-    tradeDate: str(day?.kst)?.slice(0, 10) ?? null,
-    points: rows.map((r) => ({
-      t: utcIso(str(r.bar_ts)) ?? "",
+    nextDecisionAt: nextWeeklyDecision(now),
+    rows: rows.map((r) => ({
+      id: Number(r.id),
+      ts: utcIso(str(r.ts)),
+      strategyId: reqStr(r.strategy_id),
+      symbol: reqStr(r.symbol),
+      shadow: bool(r.shadow),
       action: reqStr(r.action),
-      total: str(r.score),
-      price: str(r.p_price),
-      context: str(r.p_context),
-      issue: str(r.p_issue),
+      reason: reqStr(r.reason),
+      riskResult: str(r.risk_result),
+      riskReason: str(r.risk_reason),
+      targetWeight: str(r.target_weight),
+      currentWeight: str(r.current_weight),
+      return28d: str(r.return_28d),
+      late: bool(r.late),
+      delayMinutes: intOrNull(r.delay_minutes),
+      week: str(r.week),
+      decisionDay: str(r.decision_day),
     })),
-    latest: last ? { ts: utcIso(str(last.ts)), parts: latestParts } : null,
   };
 }
 

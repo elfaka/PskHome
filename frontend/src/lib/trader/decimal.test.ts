@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { cmpDec, formatDec, formatKst, formatRatioPct, shiftLeft, signOf, sumDec } from "./decimal";
+import { cmpDec, formatDec, formatKst, formatQty, formatRatioPct, shiftLeft, signOf, sumDec } from "./decimal";
 
 describe("trader decimal formatting (string-only)", () => {
   it("groups thousands and rounds half up", () => {
@@ -61,5 +61,18 @@ describe("trader decimal formatting (string-only)", () => {
     expect(sumDec(["12345678901234567890.0001", "-0.0002", null, "x"])).toBe("12345678901234567889.9999");
     expect(sumDec(["-5", "2.50"])).toBe("-2.50");
     expect(sumDec([null])).toBeNull();
+  });
+});
+
+describe("formatQty (코인 수량)", () => {
+  it("shows up to 8 decimals without trailing zeros and never rounds a small amount to 0", () => {
+    expect(formatQty("0.00120000")).toBe("0.0012");
+    expect(formatQty("0.00000001")).toBe("0.00000001");
+    expect(formatQty("0.123456789")).toBe("0.12345678"); // 9번째 자리는 버린다
+    expect(formatQty("1234.50000000")).toBe("1,234.5");
+    expect(formatQty("14.000000")).toBe("14");
+    expect(formatQty("-0.5")).toBe("-0.5");
+    expect(formatQty("0.00000000")).toBe("0");
+    expect(formatQty(null)).toBe("—");
   });
 });
