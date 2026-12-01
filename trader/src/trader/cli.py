@@ -7,6 +7,7 @@ trader status                  잔고·포지션·미체결·킬스위치 상태
 trader ml collect --symbols ...  학습용 1분봉 과거 기록을 data/minutes 에 모으기 (DB 불필요, --interval 1d 면 일봉 → data/daily)
 trader ml train --commission-buy ... 가격 점수 모델 학습·날짜 순서 검증·보고서 (data/ml/<버전>/)
 trader swing backtest --commission-buy ... 일봉 며칠 보유 백테스트, 코스피 대비 (data/swing/<버전>/)
+trader swing portfolio --commission-buy ... 정해진 자금·동시 보유 한도로 계좌 시뮬레이션 (data/swing/portfolio-<시각>/)
 
 운영 설정(수수료·한도 등)은 DB 에 있다 — halt/resume/status 는 trader.env 의 DB 접속 정보만으로 동작한다.
 """
@@ -16,6 +17,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import io
 import json
 import logging
 import signal
@@ -271,6 +273,57 @@ def cmd_swing_backtest(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_swing_portfolio(args: argparse.Namespace) -> int:
+    from decimal import Decimal
+    from pathlib import Path
+
+    from trader.ml.labels import LabelParams
+    from trader.swing.backtest import load_series
+    from trader.swing.exits import ExitRule
+    from trader.swing.portfolio import run_portfolio, save
+
+    def ymd(v: str) -> int:
+        return int(date.fromisoformat(v).strftime("%Y%m%d"))
+
+    p = LabelParams(
+        commission_buy=Decimal(args.commission_buy),
+        commission_sell=Decimal(args.commission_sell),
+        sell_tax=Decimal(args.sell_tax),
+        slippage_bps=Decimal(args.slippage_bps),
+    )
+    symbols = [s.strip() for s in args.symbols.split(",") if s.strip()]
+    try:
+        slots = tuple(int(v) for v in args.slots.split(",") if v.strip())
+        stop = float(args.stop_mult) if args.stop_mult else None
+        take = float(args.take_mult) if args.take_mult else None
+        if (stop is None) != (take is None):
+            raise ValueError("--stop-mult 와 --take-mult 는 같이 넣거나 같이 비운다")
+        series, index = load_series(Path(args.data), symbols)
+        r = run_portfolio(
+            series,
+            index,
+            p,
+            condition=args.condition,
+            rule=ExitRule(args.hold, stop, take),
+            capital=float(args.capital),
+            slots=slots,
+            slips=(float(args.slippage_bps), float(args.stress_slippage_bps)),
+            start=ymd(args.start),
+            exclude_from=ymd(args.exclude_from),
+            holdout_frac=args.holdout_frac,
+            universe_top=args.universe_top,
+            random_runs=args.random_runs,
+            progress=print,
+        )
+    except ValueError as e:
+        print(f"시뮬레이션하지 않음: {e}")
+        return 1
+    d = save(Path(args.out), r)
+    print(f"보고서: {d}")
+    print((d / "report.md").read_text(encoding="utf-8"))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="trader", description="개인용 자동매매 엔진 (1단계: 가상매매)")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -368,10 +421,48 @@ def main(argv: list[str] | None = None) -> int:
         help="판단일마다 그날까지 60거래일 평균 거래대금 상위 N종목만 매수 대상 (0 = 모든 종목)",
     )
     b.add_argument("--out", default="data/swing")
+    pf = sw.add_parser(
+        "portfolio", help="스윙 포트폴리오 시뮬레이션 (정해진 자금·동시 보유 한도, 코스피 대비)"
+    )
+    pf.add_argument("--data", default="data/daily", help="trader ml collect --interval 1d 가 만든 폴더")
+    pf.add_argument("--symbols", default="", help="비우면 data/daily/stocks 의 모든 종목")
+    pf.add_argument("--commission-buy", required=True, help="매수 수수료율 (예: 0.00015)")
+    pf.add_argument("--commission-sell", required=True, help="매도 수수료율")
+    pf.add_argument("--sell-tax", required=True, help="매도 거래세율")
+    pf.add_argument("--slippage-bps", required=True, help="슬리피지 (편도 bp)")
+    pf.add_argument("--stress-slippage-bps", default="20", help="민감도 — 여기서도 코스피를 이겨야 한다")
+    pf.add_argument(
+        "--condition",
+        default="과매도 (RSI14 < 30)",
+        help="매수 조건 이름 (trader swing backtest 보고서와 같은 이름)",
+    )
+    pf.add_argument("--hold", type=int, default=20, help="최대 보유 거래일")
+    pf.add_argument("--stop-mult", default="2", help="손절 ATR 배수 (비우면 보유일로만 판다)")
+    pf.add_argument("--take-mult", default="4", help="목표 ATR 배수")
+    pf.add_argument("--capital", default="10000000", help="시작 자금 (원)")
+    pf.add_argument("--slots", default="5,10,20", help="비교할 동시 보유 종목 수 (쉼표)")
+    pf.add_argument(
+        "--universe-top",
+        type=int,
+        default=300,
+        help="그날까지 60거래일 평균 거래대금 상위 N종목만 (0 = 전부)",
+    )
+    pf.add_argument(
+        "--random-runs", type=int, default=5, help="신호를 무작위 순서로 고르는 시뮬 횟수 (순서 영향 점검)"
+    )
+    pf.add_argument("--start", default="2014-07-01")
+    pf.add_argument("--exclude-from", default="2026-08-14", help="이 날짜부터는 이미 본 기간 — 참고로만")
+    pf.add_argument("--holdout-frac", type=float, default=0.15, help="그 앞 마지막 몇 할을 최종 확인용으로")
+    pf.add_argument("--out", default="data/swing")
     args = p.parse_args(argv)
 
+    if args.cmd in ("swing", "ml") and isinstance(sys.stdout, io.TextIOWrapper):
+        # 보고서에 cp949 로 못 쓰는 글자(—, − 등)가 있다 — Windows 콘솔·파일로 돌릴 때 출력이 끊기지 않게
+        sys.stdout.reconfigure(errors="replace")
     if args.cmd == "swing":
         setup_logging("INFO", json_output=False, secrets=[])
+        if args.swing_cmd == "portfolio":
+            return cmd_swing_portfolio(args)
         return cmd_swing_backtest(args)
     if args.cmd == "ml":
         setup_logging("INFO", json_output=False, secrets=[])
