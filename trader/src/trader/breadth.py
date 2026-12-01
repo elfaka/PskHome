@@ -111,23 +111,39 @@ class Reading:
         }
 
 
-def compute(bars_by_symbol: dict[str, list[Bar]], day: date, top: int = TOP) -> Reading:
-    """그날(day) 거래한 종목 중 거래대금 상위 top 의 과매도 비율. day 뒤의 봉은 쓰지 않는다."""
-    ranked: list[tuple[Decimal, str, Decimal | None]] = []
-    for sym, bars in bars_by_symbol.items():
-        upto = [b for b in bars if b.day <= day]
-        if not upto or upto[-1].day != day:
-            continue  # 그날 거래하지 않았다
-        tv = avg_trading_value(upto)
-        if tv is None:
-            continue
-        ranked.append((tv, sym, rsi([b.close for b in upto])))
+@dataclass(frozen=True, slots=True)
+class Summary:
+    """종목 하나의 그날 값 — 일봉을 받자마자 줄여 둔다 (엔진 메모리 한도 256MB: 2,500종목 × 200일 Decimal 을 다 들고 있지 않는다)."""
+
+    tv: Decimal  # 60거래일 평균 거래대금
+    rsi: Decimal | None
+
+
+def summarize(bars: Sequence[Bar], day: date) -> Summary | None:
+    """그날(day) 거래했고 60거래일이 쌓였으면 요약. day 뒤의 봉은 쓰지 않는다."""
+    upto = [b for b in bars if b.day <= day]
+    if not upto or upto[-1].day != day:
+        return None  # 그날 거래하지 않았다
+    tv = avg_trading_value(upto)
+    if tv is None:
+        return None
+    return Summary(tv, rsi([b.close for b in upto]))
+
+
+def rank(summaries: dict[str, Summary | None], day: date, top: int = TOP) -> Reading:
+    """거래대금 상위 top 중 RSI 가 있는 종목의 과매도(RSI < 30) 비율."""
+    ranked = [(s.tv, sym, s.rsi) for sym, s in summaries.items() if s is not None]
     ranked.sort(key=lambda x: (-x[0], x[1]))
     chosen = [r for r in ranked[:top] if r[2] is not None]
     total = len(chosen)
     oversold = sum(1 for _, _, v in chosen if v is not None and v < 30)
     ratio = Decimal(oversold) / Decimal(total) if total >= MIN_STOCKS else None
     return Reading(day, oversold, total, ratio)
+
+
+def compute(bars_by_symbol: dict[str, list[Bar]], day: date, top: int = TOP) -> Reading:
+    """그날(day) 거래한 종목 중 거래대금 상위 top 의 과매도 비율. day 뒤의 봉은 쓰지 않는다."""
+    return rank({sym: summarize(bars, day) for sym, bars in bars_by_symbol.items()}, day, top)
 
 
 class BreadthRecorder:
@@ -172,14 +188,14 @@ class BreadthRecorder:
         sem = asyncio.Semaphore(CONCURRENCY)
         failed: list[str] = []
 
-        async def one(sym: str) -> tuple[str, list[Bar]]:
+        async def one(sym: str) -> tuple[str, Summary | None]:
             async with sem:
                 try:
                     candles, _ = await self.client.history(sym, interval="1d")
                 except StockSimError:
                     failed.append(sym)
-                    return sym, []
-                return sym, parse_candles(candles)
+                    return sym, None
+                return sym, summarize(parse_candles(candles), day)
 
         started = _time.monotonic()
         got = dict(await asyncio.gather(*(one(s) for s in symbols)))
@@ -190,7 +206,7 @@ class BreadthRecorder:
                 extra={"fields": {"failed": len(failed), "symbols": len(symbols)}},
             )
             return None
-        reading = compute(got, day)
+        reading = rank(got, day)
         self._save(reading, len(symbols), len(failed), now, _time.monotonic() - started)
         return reading
 
