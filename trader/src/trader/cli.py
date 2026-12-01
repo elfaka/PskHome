@@ -8,6 +8,7 @@ trader ml collect --symbols ...  학습용 1분봉 과거 기록을 data/minutes
 trader ml train --commission-buy ... 가격 점수 모델 학습·날짜 순서 검증·보고서 (data/ml/<버전>/)
 trader swing backtest --commission-buy ... 일봉 며칠 보유 백테스트, 코스피 대비 (data/swing/<버전>/)
 trader swing portfolio --commission-buy ... 정해진 자금·동시 보유 한도로 계좌 시뮬레이션 (data/swing/portfolio-<시각>/)
+trader swing breadth --commission-buy ... 시장 폭(과매도 종목 비율) 기준 지수 매수 검증 (data/swing/breadth-<시각>/)
 
 운영 설정(수수료·한도 등)은 DB 에 있다 — halt/resume/status 는 trader.env 의 DB 접속 정보만으로 동작한다.
 """
@@ -324,6 +325,52 @@ def cmd_swing_portfolio(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_swing_breadth(args: argparse.Namespace) -> int:
+    from decimal import Decimal
+    from pathlib import Path
+
+    from trader.ml.labels import LabelParams
+    from trader.swing.backtest import load_series
+    from trader.swing.breadth import run_breadth, save
+
+    def ymd(v: str) -> int:
+        return int(date.fromisoformat(v).strftime("%Y%m%d"))
+
+    p = LabelParams(
+        commission_buy=Decimal(args.commission_buy),
+        commission_sell=Decimal(args.commission_sell),
+        sell_tax=Decimal(args.sell_tax),
+        slippage_bps=Decimal(args.slippage_bps),
+    )
+    symbols = [s.strip() for s in args.symbols.split(",") if s.strip()]
+    try:
+        thresholds = tuple(float(v) / 100 for v in args.thresholds.split(",") if v.strip())
+        holds = tuple(int(v) for v in args.holds.split(",") if v.strip())
+        series, index = load_series(Path(args.data), symbols)
+        r = run_breadth(
+            series,
+            index,
+            p,
+            thresholds=thresholds,
+            holds=holds,
+            slips=(float(args.slippage_bps), float(args.stress_slippage_bps)),
+            capital=float(args.capital),
+            start=ymd(args.start),
+            exclude_from=ymd(args.exclude_from),
+            holdout_frac=args.holdout_frac,
+            universe_top=args.universe_top,
+            random_runs=args.random_runs,
+            progress=print,
+        )
+    except ValueError as e:
+        print(f"검증하지 않음: {e}")
+        return 1
+    d = save(Path(args.out), r)
+    print(f"보고서: {d}")
+    print((d / "report.md").read_text(encoding="utf-8"))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="trader", description="개인용 자동매매 엔진 (1단계: 가상매매)")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -454,6 +501,30 @@ def main(argv: list[str] | None = None) -> int:
     pf.add_argument("--exclude-from", default="2026-08-14", help="이 날짜부터는 이미 본 기간 — 참고로만")
     pf.add_argument("--holdout-frac", type=float, default=0.15, help="그 앞 마지막 몇 할을 최종 확인용으로")
     pf.add_argument("--out", default="data/swing")
+    bd = sw.add_parser("breadth", help="시장 폭(과매도 종목 비율) 기준 지수 매수 검증 (ETF 는 --sell-tax 0)")
+    bd.add_argument("--data", default="data/daily", help="trader ml collect --interval 1d 가 만든 폴더")
+    bd.add_argument("--symbols", default="", help="비우면 data/daily/stocks 의 모든 종목")
+    bd.add_argument("--commission-buy", required=True, help="매수 수수료율 (예: 0.00015)")
+    bd.add_argument("--commission-sell", required=True, help="매도 수수료율")
+    bd.add_argument("--sell-tax", required=True, help="매도 거래세율 (주식형 ETF 는 0)")
+    bd.add_argument("--slippage-bps", required=True, help="슬리피지 (편도 bp)")
+    bd.add_argument(
+        "--stress-slippage-bps", default="20", help="민감도 — 여기서도 아무 날 평균보다 나아야 한다"
+    )
+    bd.add_argument("--thresholds", default="10,15,20,30,40", help="과매도 비율 기준 %% (쉼표)")
+    bd.add_argument("--holds", default="5,10,20,40", help="보유 거래일 (쉼표, 매수일 포함)")
+    bd.add_argument("--capital", default="10000000", help="계좌 기준 계산의 시작 자금 (원)")
+    bd.add_argument(
+        "--universe-top",
+        type=int,
+        default=300,
+        help="그날까지 60거래일 평균 거래대금 상위 N종목으로 비율 계산",
+    )
+    bd.add_argument("--random-runs", type=int, default=200, help="무작위 진입 비교 횟수")
+    bd.add_argument("--start", default="2014-07-01")
+    bd.add_argument("--exclude-from", default="2026-08-14", help="이 날짜부터는 이미 본 기간 — 참고로만")
+    bd.add_argument("--holdout-frac", type=float, default=0.15, help="그 앞 마지막 몇 할을 최종 확인용으로")
+    bd.add_argument("--out", default="data/swing")
     args = p.parse_args(argv)
 
     if args.cmd in ("swing", "ml") and isinstance(sys.stdout, io.TextIOWrapper):
@@ -463,6 +534,8 @@ def main(argv: list[str] | None = None) -> int:
         setup_logging("INFO", json_output=False, secrets=[])
         if args.swing_cmd == "portfolio":
             return cmd_swing_portfolio(args)
+        if args.swing_cmd == "breadth":
+            return cmd_swing_breadth(args)
         return cmd_swing_backtest(args)
     if args.cmd == "ml":
         setup_logging("INFO", json_output=False, secrets=[])
