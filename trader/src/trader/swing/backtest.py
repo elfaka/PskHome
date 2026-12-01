@@ -671,13 +671,16 @@ def save(out_dir: Path, r: Result) -> Path:
     return d
 
 
-def load_series(data_dir: Path, symbols: list[str]) -> tuple[list[Daily], Index]:
+def load_series(
+    data_dir: Path, symbols: list[str], index_path: Path | None = None
+) -> tuple[list[Daily], Index]:
+    """종목 일봉과 기준 지수(기본 data_dir/index/KOSPI.csv, 다른 일봉 파일도 된다 — 예: 코스피200 ETF)."""
     stock_dir = data_dir / "stocks"
     names = symbols or sorted(p.stem for p in stock_dir.glob("*.csv"))
     missing = [s for s in names if not (stock_dir / f"{s}.csv").exists()]
     if missing:
         raise ValueError(f"일봉 파일이 없다: {', '.join(missing)} (trader ml collect --interval 1d)")
-    idx_path = data_dir / "index" / "KOSPI.csv"
+    idx_path = index_path or data_dir / "index" / "KOSPI.csv"
     if not idx_path.exists():
-        raise ValueError(f"코스피 일봉이 없다: {idx_path}")
+        raise ValueError(f"기준 지수 일봉이 없다: {idx_path}")
     return [read_daily(stock_dir / f"{s}.csv", s) for s in names], load_index(idx_path)

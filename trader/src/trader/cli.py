@@ -346,7 +346,12 @@ def cmd_swing_breadth(args: argparse.Namespace) -> int:
     try:
         thresholds = tuple(float(v) / 100 for v in args.thresholds.split(",") if v.strip())
         holds = tuple(int(v) for v in args.holds.split(",") if v.strip())
-        series, index = load_series(Path(args.data), symbols)
+        fixed = None
+        if args.fixed:
+            f_thr, f_hold = args.fixed.split(",")
+            fixed = (float(f_thr) / 100, int(f_hold))
+        index_path = Path(args.index_file) if args.index_file else None
+        series, index = load_series(Path(args.data), symbols, index_path)
         r = run_breadth(
             series,
             index,
@@ -360,6 +365,8 @@ def cmd_swing_breadth(args: argparse.Namespace) -> int:
             holdout_frac=args.holdout_frac,
             universe_top=args.universe_top,
             random_runs=args.random_runs,
+            fixed=fixed,
+            holdout_start=ymd(args.holdout_start) if args.holdout_start else None,
             progress=print,
         )
     except ValueError as e:
@@ -524,6 +531,15 @@ def main(argv: list[str] | None = None) -> int:
     bd.add_argument("--start", default="2014-07-01")
     bd.add_argument("--exclude-from", default="2026-08-14", help="이 날짜부터는 이미 본 기간 — 참고로만")
     bd.add_argument("--holdout-frac", type=float, default=0.15, help="그 앞 마지막 몇 할을 최종 확인용으로")
+    bd.add_argument(
+        "--index-file",
+        default="",
+        help="사고팔 지수 일봉 CSV (비우면 data/index/KOSPI.csv, 예: 코스피200 ETF 069500)",
+    )
+    bd.add_argument(
+        "--fixed", default="", help="미리 정한 조합 '기준%%,보유일' (예: 30,40) — 고르지 않고 이것만 판단"
+    )
+    bd.add_argument("--holdout-start", default="", help="최종 확인 시작일 (비우면 --holdout-frac 로 나눈다)")
     bd.add_argument("--out", default="data/swing")
     args = p.parse_args(argv)
 

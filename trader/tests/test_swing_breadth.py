@@ -142,3 +142,34 @@ def test_run_breadth_end_to_end(tmp_path: Path) -> None:
     report = (out / "report.md").read_text(encoding="utf-8")
     assert "## 결론" in report and "아무 날 평균" in report and "거래 목록" in report
     assert (out / "breadth.csv").read_text(encoding="utf-8").startswith("date,oversold,total,ratio\n")
+
+
+def test_fixed_combo_is_judged_on_a_period_without_development(tmp_path: Path) -> None:
+    rng = np.random.default_rng(12)
+    n = 1500
+    d = dates(n)
+    market = np.cumprod(1 + rng.normal(0.0002, 0.012, n))
+    series = [
+        stock(f"S{i:02d}", 10000 * market * np.cumprod(1 + rng.normal(0, 0.015, n)), d) for i in range(60)
+    ]
+    idx = index_of(2000 * market, d, 2000 * np.concatenate([[market[0]], market[:-1]]))
+    kw = {
+        "thresholds": (0.1, 0.3),
+        "holds": (5, 10),
+        "start": 20140301,
+        "exclude_from": 20171201,
+        "universe_top": 0,
+    }
+    r = run_breadth(series, idx, ETF, random_runs=3, fixed=(0.1, 5), holdout_start=20140301, **kw)  # type: ignore[arg-type]
+    assert r.chosen == (0.1, 5) and r.data["fixed"]
+    assert r.periods["dev"] == (20140301, 20140301)
+    assert r.grid[(0.1, 5)]["dev"]["n"] == 0 and r.grid[(0.1, 5)]["holdout"]["n"] > 0
+    report = (save(tmp_path, r) / "report.md").read_text(encoding="utf-8")
+    assert (
+        "미리 정한 조합" in report and "## 개발 구간" not in report and "## 최종 확인 구간 — 거래당" in report
+    )
+
+    with pytest.raises(ValueError, match="미리 정해야"):
+        run_breadth(series, idx, ETF, random_runs=1, holdout_start=20140301, **kw)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="목록에 없다"):
+        run_breadth(series, idx, ETF, random_runs=1, fixed=(0.2, 5), **kw)  # type: ignore[arg-type]

@@ -13,6 +13,7 @@ S-3 포트폴리오 시뮬에서 과매도 신호의 수익은 신호가 한꺼�
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -251,19 +252,28 @@ def run_breadth(
     random_runs: int = 200,
     seed: int = 7,
     min_stocks: int = MIN_STOCKS,
+    fixed: tuple[float, int] | None = None,
+    holdout_start: int | None = None,
     progress: Callable[[str], None] = lambda _: None,
 ) -> BreadthResult:
     if not thresholds or not holds:
         raise ValueError("기준 비율과 보유일을 하나 이상 넣는다")
     series = [d for d in (clean(d) for d in series) if len(d) > 0]
+    if fixed is not None and fixed not in {(t, h) for t in thresholds for h in holds}:
+        raise ValueError(f"미리 정한 조합 {fixed} 이 기준·보유일 목록에 없다")
     per = split_periods(index.date, start=start, exclude_from=exclude_from, holdout_frac=holdout_frac)
+    h_start = per.holdout_start if holdout_start is None else holdout_start
+    if not start <= h_start < exclude_from:
+        raise ValueError("최종 확인 시작은 시작일과 이미 본 기간 사이여야 한다")
+    if fixed is None and h_start == start:
+        raise ValueError("개발 구간이 없으면 조합을 미리 정해야 한다 (--fixed)")
     periods = {
-        "dev": (per.start, per.holdout_start),
-        "holdout": (per.holdout_start, per.exclude_from),
+        "dev": (per.start, h_start),
+        "holdout": (h_start, per.exclude_from),
         "seen": (per.exclude_from, per.end + 1),
     }
     progress(
-        f"개발 {per.start}~{per.holdout_start} 전 · 최종 확인 {per.holdout_start}~{per.exclude_from} 전 · "
+        f"개발 {per.start}~{h_start} 전 · 최종 확인 {h_start}~{per.exclude_from} 전 · "
         f"이미 본 기간 {per.exclude_from}~{per.end} (참고)"
     )
     br = market_breadth(series, index, universe_top=universe_top, min_stocks=min_stocks)
@@ -291,8 +301,9 @@ def run_breadth(
                 b = base_days[name]
                 n = len(e)
                 base, base_s = (
-                    float(np.nanmean(net_all[slips[0]][b])),
-                    float(np.nanmean(net_all[slips[1]][b])),
+                    (float(np.nanmean(net_all[slips[0]][b])), float(np.nanmean(net_all[slips[1]][b])))
+                    if len(b)
+                    else (math.nan, math.nan)  # 빈 구간 (개발 구간 없이 미리 정한 조합만 볼 때)
                 )
                 if n == 0:
                     grid[(thr, hold)][name] = {"n": 0, "base": base, "base_s": base_s}
@@ -319,8 +330,12 @@ def run_breadth(
         for key, v in grid.items()
         if (s := v["dev"]).get("n", 0) >= MIN_ENTRIES and s["excess_s"] > 0
     ]
-    if ok:
-        chosen: tuple[float, int] | None = max(ok)[1]
+    chosen: tuple[float, int] | None
+    if fixed is not None:
+        chosen = fixed
+        reason = "검증 전에 미리 정한 조합이다 (이 실행의 결과로 고르지 않았다)"
+    elif ok:
+        chosen = max(ok)[1]
         reason = (
             f"개발 구간 진입 {MIN_ENTRIES}번 이상, 슬리피지 {slips[1]:g}bp 에서도 같은 보유일 아무 날 평균보다 높은 것 중 "
             f"{slips[0]:g}bp 초과가 가장 크다"
@@ -376,7 +391,7 @@ def run_breadth(
         account=account,
         trades=trades,
         days_over=days_over,
-        data={"symbols": len(series), "random_runs": random_runs},
+        data={"symbols": len(series), "random_runs": random_runs, "fixed": fixed is not None},
     )
 
 
@@ -428,7 +443,8 @@ def report_markdown(r: BreadthResult, version: str) -> str:
         h_n = int(r.grid[r.chosen]["holdout"].get("n", 0))
         if r.holdout_pass and h_n < MIN_ENTRIES:
             verdict += f" — 단, 진입이 {h_n}번뿐이라 통계적으로는 판단하기 어렵다 (우연일 수 있다)"
-        out.append(f"고른 조합: **{_setting(r.chosen)}** — {r.reason}.")
+        word = "미리 정한 조합" if r.data.get("fixed") else "고른 조합"
+        out.append(f"{word}: **{_setting(r.chosen)}** — {r.reason}.")
         out.append("")
         if h.get("n"):
             out.append(
@@ -448,6 +464,8 @@ def report_markdown(r: BreadthResult, version: str) -> str:
     for thr, cnt in r.days_over.items():
         out.append(f"| ≥ {thr * 100:g}% | {cnt['dev']} | {cnt['holdout']} | {cnt['seen']} |")
     for name in ("dev", "holdout", "seen"):
+        if r.periods[name][0] >= r.periods[name][1]:
+            continue
         out += [
             "",
             f"## {PERIOD_NAMES[name]} — 거래당",
