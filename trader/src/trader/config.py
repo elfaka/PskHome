@@ -57,7 +57,8 @@ class Settings(BaseSettings):
     symbols: Annotated[list[str], NoDecode] = Field(default_factory=lambda: ["KRW-BTC", "KRW-ETH"])
     synthetic_seed: int = 42
     synthetic_start_price: PosDecimal = Decimal(100_000_000)
-    synthetic_tick_size: PosDecimal = Decimal(1000)
+    # 합성 시세 한 틱 움직임 — 가격의 0.1% (너무 작으면 ATR 이 비용보다 작아 모든 매수가 손익비로 막힌다)
+    synthetic_tick_size: PosDecimal = Decimal(100_000)
     synthetic_tick_seconds: int = Field(default=10, ge=1)
     # fast 모드에서 생성할 거래일 수 (realtime 은 무한)
     synthetic_days: int = Field(default=1, ge=1)

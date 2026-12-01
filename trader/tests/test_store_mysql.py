@@ -46,7 +46,7 @@ def store(db_engine: Engine) -> SqlTradingStore:
 def test_schema_types(db_engine: Engine) -> None:
     insp = inspect(db_engine)
     cols = {c["name"]: c for c in insp.get_columns("orders")}
-    assert str(cols["qty"]["type"]) == "DECIMAL(20, 6)"
+    assert str(cols["qty"]["type"]) == "DECIMAL(28, 8)"  # 코인 소수 8자리 (0003)
     assert str(cols["limit_price"]["type"]) == "DECIMAL(20, 4)"
     assert getattr(cols["created_at"]["type"], "fsp", None) == 6
     uniques = {tuple(u["column_names"]) for u in insp.get_unique_constraints("orders")}

@@ -18,7 +18,7 @@ BASE_SETTINGS: dict[str, Any] = {
     "paper_initial_cash": "10000000",
     "commission_rate_buy": "0.00015",
     "commission_rate_sell": "0.00015",
-    "sell_tax_rate": "0.0018",
+    "sell_tax_rate": "0",  # 코인 매매에는 거래세가 없다
     "fee_rounding": "down",
     "slippage_bps": "5",
     "participation_rate": "0.5",

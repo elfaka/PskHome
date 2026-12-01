@@ -174,7 +174,7 @@ async def _quotes_for_day(seed: int) -> list[Any]:
         symbols=["KRW-BTC"],
         seed=seed,
         start_price=Decimal(100_000_000),
-        tick_size=Decimal(1000),
+        tick_size=Decimal(100_000),  # 가격의 0.1% — ATR 이 비용보다 커야 매수가 나온다
         tick_seconds=10,
         pace="fast",
         clock=SimClock(datetime(2026, 11, 26, tzinfo=UTC)),
