@@ -96,7 +96,7 @@ trader/
   위험 한도 3종·ATR 배수·최소 손익비·최대 스프레드·동시 보유 종목 수·리밸런싱 비중 한도 2종(P3). 모두 재시작 없이 적용된다.
   목록은 백엔드 `traderControl.service.ts` 의 `TUNABLE_RULES`, 프론트 `lib/trader/settingsMeta.ts` 와 같아야 한다.
   P1 에서 `entry_cutoff`·`eod_exit`·`universe_*` 를 뺐고 P3 에서 `risk_max_symbol_weight`·`risk_max_total_weight` 를 더했다 — 백엔드·화면은 P4 에서 맞췄다 (백엔드 테스트가 목록을 비교한다).
-  **P4 는 아직 main 에 없다 (feat/trader 만, P5 와 같이 반영).** 그 전까지 운영 화면은 예전 백엔드라 설정을 바꾸지 않는다.
+  P4·P5 준비는 main 에 반영됐다 (프로젝트 Stop 훅이 턴마다 main 으로 push 한다 — `docs/crypto-handoff.md` 7장).
 - 기동 순서 (`app.build_engine` → `control.resolve_settings`): trader.env 로 DB 접속 → 인스턴스 락 → DB `settings` 읽기.
   없으면 trader.env 값 + 예전 `settings_overrides` 를 합쳐 검증 후 version 1 로 저장(`SETTINGS_SEEDED`). 그것도 안 되면 기동하지 않는다.
   있으면 DB 값을 쓰고 trader.env 의 같은 키는 무시한다(경고 로그 + `env_ignored`). 최신 값이 검증에 실패하면 `previous` 로 뜬다.

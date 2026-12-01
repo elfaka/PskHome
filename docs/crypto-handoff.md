@@ -7,7 +7,7 @@
 
 주식(토스·KRX) 자동매매를 **업비트 원화 코인 자동매매**로 바꾸는 중이다. 안전 장치는 재사용하고 시장 부분을 새로 만든다.
 P0(정리)·P1(시장 규칙)·P2(업비트 실시세)·P3(전략: C2 주간 목표 비중)·**P4(백엔드·화면)** 까지 끝났고, **다음은 P5(운영 전환)** 이다.
-**P4 는 feat/trader 에만 있고 main 에 없다** (2026-12-01 사용자 결정 (A): 운영 엔진이 아직 주식 엔진이라 P5 와 같이 main 에 반영한다). 아직 **가상매매만** 하며 실주문 코드는 없다.
+P4·P5 준비는 main 에 반영됐다 (2026-12-01 16:44·16:52 — 아래 Stop 훅 때문). 서버 ①(SQL)·②(trader.env) 완료, 다음은 ④ 엔진 배포.
 
 ## 2. 사용자 (작업 방식)
 
@@ -84,10 +84,12 @@ P0(정리)·P1(시장 규칙)·P2(업비트 실시세)·P3(전략: C2 주간 목
 - **Trader Engine CI (51be455) 결과 확인 필요** (이 문서를 쓸 때 테스트 실행 중). 직전 실패(41c0463)는 `test_db_settings_win_over_env_and_apply_live` 하나(매수 금액 501,861원 > 허용 501,000원)였고 51be455 에서 허용 폭을 49만~51만으로 넓혔다.
   확인: GitHub Actions "Trader Engine" 또는 `curl https://api.github.com/repos/elfaka/PskHome/commits/<sha>/check-runs` → 실패면 `.../check-runs/<id>/annotations` 에 실패한 테스트 이름·메시지가 있다.
   이 문서 커밋은 `trader/**` 를 바꾸지 않아 Trader Engine CI 를 새로 돌리지 않는다.
-- **운영 엔진 서버는 아직 예전 주식 이미지로 가상매매 중이다. P5 전까지 엔진 배포(Trader Engine workflow_dispatch `deploy`)를 하지 않는다** — 새 엔진은 서버 설정 `TRADER_FEED=stocksim` 을 받지 않아 기동하지 않는다.
-- **`/trader` 운영 화면에서 설정을 바꾸지 않는다 (P5 전까지)** — 운영 백엔드·화면은 main(P3 까지)이라 예전 설정 키를 보내고, 운영 엔진은 주식 엔진이다.
-- **push 는 `git push origin feat/trader` 만** (P4 부터). main 반영(`feat/trader:main`)은 P5 에서 엔진 배포와 같이 한다 — main 에 넣으면 백엔드·프론트가 바로 배포된다.
-  Trader Engine CI 는 main push·PR 에서만 돈다 (feat/trader push 로는 안 돈다). 백엔드·프론트 테스트는 로컬에서 다 돈다.
+- 운영 엔진 서버는 ④ 엔진 배포 전까지 예전 주식 이미지로 가상매매 중이다. 대시보드는 16:52 부터 `trader_crypto` 를 읽어 ④ 마이그레이션 전까지 오류가 난다.
+- **`/trader` 운영 화면에서 설정을 바꾸지 않는다 (④·⑤ 전까지)** — 대시보드 DB 에 아직 테이블·쓰기 권한이 없다.
+- **⚠️ 프로젝트 Stop 훅(`.claude/settings.json`)이 Claude 의 턴이 끝날 때마다 작업 브랜치를 main 에 fast-forward 하고 `git push origin main` 한다.**
+  feat/trader 에만 push 해도 턴이 끝나면 main 에 반영된다 (backend/**·frontend/** 가 바뀌었으면 자동 배포). main 에 넣으면 안 되는 작업은 커밋하지 않거나 다른 브랜치에서 한다.
+  이 훅 때문에 P4 는 2026-12-01 16:44, P5 준비는 16:52 에 main 에 반영됐다 (사용자 결정 (A) 'main 은 P5 와 같이' 와 달랐다 — 사용자에게 알림).
+  Trader Engine CI 는 main push·PR 에서만 돈다. 백엔드·프론트 테스트는 로컬에서 다 돈다.
 - P3 커밋(e8955b0) Trader Engine CI **통과** (test·build, 새 MySQL 테스트 `tests/test_weekly_mysql.py` 포함). GitHub 비로그인 API 는 시간당 60회 한도라 CI 를 촘촘히 조회하지 않는다.
 - 로컬(개발 PC): Docker 가 응답하지 않아 MySQL 통합 테스트(`tests/*_mysql.py`)를 못 돌린다 → **CI 가 MySQL 테스트를 돌린다.** 로컬에서는 `pytest -q $(ls tests/test_*.py | grep -v _mysql)` + ruff + mypy.
 
@@ -119,7 +121,7 @@ P0(정리)·P1(시장 규칙)·P2(업비트 실시세)·P3(전략: C2 주간 목
 ## 9. 작업할 때 알아 둘 것
 
 - **push 하면 백엔드·프론트는 자동 배포**된다 (`main` 의 backend/**·frontend/** 변경). 주식 엔진이 돌던 시절에는 장중 push 를 피했다 — 코인 엔진이 운영에 올라간 뒤에는 24시간이라 백엔드 재배포 순간 시세가 잠깐 끊긴다는 점만 알린다.
-- push: P3 까지는 `git push origin feat/trader:main feat/trader`. **P4 부터 P5 전까지는 `git push origin feat/trader` 만** (7장).
+- push: `git push origin feat/trader` (턴이 끝나면 Stop 훅이 main 에도 반영한다 — 7장).
 - 엔진 패키지의 네트워크는 `marketdata/backend_client.py` 하나, GET 만 (`tests/test_no_bypass.py` 가 막는다). 거래소에 직접 연결하지 않는다.
 - 업비트 호출 한도는 운영 서버 공인 IP 기준 — 백엔드 `modules/crypto/throttle.ts` 간격과 캐시를 지킨다. 429 는 `[upbit] 429 rate limited: <경로>` 로그.
 - 업비트 호가 단위 표(`market.TICKS`)는 착수 시점 공개 정보다 — **실계좌 전에 공식 문서로 다시 확인**.
