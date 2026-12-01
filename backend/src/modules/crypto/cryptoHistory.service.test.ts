@@ -95,6 +95,17 @@ describe("crypto daily history", () => {
 });
 
 describe("upbit client", () => {
+  it("reads 17-digit trade ids as exact strings (beyond the 2^53 precision of JS numbers)", async () => {
+    const raw = '[{"market":"KRW-BTC","timestamp":1,"trade_price":1,"trade_volume":1,"ask_bid":"BID","sequential_id":17961069606410001},{"market":"KRW-BTC","timestamp":1,"trade_price":1,"trade_volume":1,"ask_bid":"BID","sequential_id":17961069606410002}]';
+    const c = createUpbitClient({
+      baseUrl: "https://upbit.test/v1",
+      fetch: (async () => new Response(raw, { status: 200 })) as unknown as typeof fetch,
+    });
+    const ticks = await c.getTradeTicks("KRW-BTC", 2);
+    expect(ticks.map((t) => t.sequential_id)).toEqual(["17961069606410001", "17961069606410002"]);
+    expect(String(Number("17961069606410001"))).not.toBe("17961069606410001"); // 숫자로 읽었다면 끝자리가 바뀌었다
+  });
+
   it("calls only the public day-candle endpoint and maps failures to 503", async () => {
     const urls: string[] = [];
     const ok = createUpbitClient({

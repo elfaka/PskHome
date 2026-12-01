@@ -32,8 +32,16 @@ export interface UpbitTradeTick {
   trade_volume: number;
   /** ASK = 매도 체결, BID = 매수 체결 */
   ask_bid: string;
-  /** 체결 번호 — 유일하지만 순서를 보장하지는 않는다 */
-  sequential_id: number;
+  /**
+   * 체결 번호 — 유일하지만 순서를 보장하지는 않는다.
+   * 17자리(예: 17961069606410001)라 JS 숫자로 읽으면 끝자리가 뭉개진다 → 원문 그대로 문자열로 읽는다 (`quoteBigIds`)
+   */
+  sequential_id: string;
+}
+
+/** JSON 원문에서 큰 정수 필드를 따옴표로 감싸 문자열로 읽게 한다 (Number 의 2^53 정밀도를 넘는 값). */
+export function quoteBigIds(text: string, field: string): string {
+  return text.replace(new RegExp(`"${field}"\\s*:\\s*(-?\\d+)`, "g"), `"${field}":"$1"`);
 }
 
 export interface UpbitOrderbookUnit {
@@ -70,7 +78,7 @@ export function createUpbitClient(options: UpbitClientOptions): UpbitClient {
   const baseUrl = options.baseUrl.replace(/\/$/, "");
   const doFetch = options.fetch ?? fetch;
 
-  async function getArray<T>(path: string, query: Record<string, string>): Promise<T[]> {
+  async function getArray<T>(path: string, query: Record<string, string>, bigIdField?: string): Promise<T[]> {
     const qs = new URLSearchParams(query);
     let res: Response;
     try {
@@ -89,7 +97,13 @@ export function createUpbitClient(options: UpbitClientOptions): UpbitClient {
     if (!res.ok) {
       throw new HttpError(503, "UPBIT_ERROR", `업비트 시세 응답 오류 (HTTP ${res.status})`);
     }
-    const body = (await res.json()) as unknown;
+    let body: unknown;
+    try {
+      const text = await res.text();
+      body = JSON.parse(bigIdField ? quoteBigIds(text, bigIdField) : text);
+    } catch {
+      throw new HttpError(503, "UPBIT_ERROR", "업비트 시세 응답 형식이 예상과 다릅니다.");
+    }
     if (!Array.isArray(body)) {
       throw new HttpError(503, "UPBIT_ERROR", "업비트 시세 응답 형식이 예상과 다릅니다.");
     }
@@ -101,7 +115,8 @@ export function createUpbitClient(options: UpbitClientOptions): UpbitClient {
   return {
     getDayCandles: (market, count, to) => getArray<UpbitCandle>("/candles/days", page(market, count, to)),
     getMinuteCandles: (market, count, to) => getArray<UpbitCandle>("/candles/minutes/1", page(market, count, to)),
-    getTradeTicks: (market, count) => getArray<UpbitTradeTick>("/trades/ticks", { market, count: String(count) }),
+    getTradeTicks: (market, count) =>
+      getArray<UpbitTradeTick>("/trades/ticks", { market, count: String(count) }, "sequential_id"),
     getOrderbook: (markets) => getArray<UpbitOrderbook>("/orderbook", { markets: markets.join(",") }),
   };
 }

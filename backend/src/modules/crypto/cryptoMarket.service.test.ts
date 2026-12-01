@@ -22,9 +22,9 @@ const T = Date.UTC(2026, 11, 1, 6, 0, 0);
 function fake() {
   const calls: string[] = [];
   const ticks: UpbitTradeTick[] = [
-    { market: "KRW-BTC", timestamp: T + 2000, trade_price: 100_002_000, trade_volume: 0.0001, ask_bid: "BID", sequential_id: 3 },
-    { market: "KRW-BTC", timestamp: T + 1000, trade_price: 100_001_000, trade_volume: 0.00012345, ask_bid: "ASK", sequential_id: 2 },
-    { market: "KRW-BTC", timestamp: T + 1000, trade_price: 100_001_000, trade_volume: 0.5, ask_bid: "BID", sequential_id: 1 },
+    { market: "KRW-BTC", timestamp: T + 2000, trade_price: 100_002_000, trade_volume: 0.0001, ask_bid: "BID", sequential_id: "17961069606410003" },
+    { market: "KRW-BTC", timestamp: T + 1000, trade_price: 100_001_000, trade_volume: 0.00012345, ask_bid: "ASK", sequential_id: "17961069606410002" },
+    { market: "KRW-BTC", timestamp: T + 1000, trade_price: 100_001_000, trade_volume: 0.5, ask_bid: "BID", sequential_id: "17961069606410001" },
   ];
   const book: UpbitOrderbook = {
     market: "KRW-BTC",
@@ -81,9 +81,9 @@ describe("crypto live market data", () => {
     const res = await request(app).get("/api/crypto/krw-btc/trades").expect(200);
     expect(res.body.market).toBe("KRW-BTC");
     expect(res.body.trades).toEqual([
-      { id: "1", time: "2026-12-01T06:00:01.000Z", price: "100001000", volume: "0.5", side: "BUY" },
-      { id: "2", time: "2026-12-01T06:00:01.000Z", price: "100001000", volume: "0.00012345", side: "SELL" },
-      { id: "3", time: "2026-12-01T06:00:02.000Z", price: "100002000", volume: "0.0001", side: "BUY" },
+      { id: "17961069606410001", time: "2026-12-01T06:00:01.000Z", price: "100001000", volume: "0.5", side: "BUY" },
+      { id: "17961069606410002", time: "2026-12-01T06:00:01.000Z", price: "100001000", volume: "0.00012345", side: "SELL" },
+      { id: "17961069606410003", time: "2026-12-01T06:00:02.000Z", price: "100002000", volume: "0.0001", side: "BUY" },
     ]);
     expect(f.calls).toEqual(["ticks:KRW-BTC:50"]);
   });

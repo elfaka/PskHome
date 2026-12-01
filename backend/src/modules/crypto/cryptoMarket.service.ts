@@ -90,7 +90,7 @@ export function getCryptoTrades(rawMarket: string): Promise<CryptoTrades> {
     const trades = raw
       .map(toTrade)
       .filter((t): t is CryptoTrade => t !== null)
-      .sort((a, b) => Date.parse(a.time) - Date.parse(b.time) || a.id.localeCompare(b.id));
+      .sort((a, b) => Date.parse(a.time) - Date.parse(b.time) || a.id.length - b.id.length || a.id.localeCompare(b.id));
     return { market, trades };
   });
 }
