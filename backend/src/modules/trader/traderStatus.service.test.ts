@@ -280,4 +280,22 @@ describe("today's symbols", () => {
     const items = await svc.listActivity("paper-default", 10);
     expect(items[0]).toMatchObject({ level: "info", category: "universe", title: "오늘의 종목 선정 (2개)", detail: "005930, 036930" });
   });
+
+  it("shows the market breadth shadow signal as an info event", async () => {
+    db.answer = (sql) =>
+      sql.includes("FROM risk_events")
+        ? [
+            {
+              id: 4,
+              ts: "2026-12-01 11:31:00.000000",
+              kind: "BREADTH_SIGNAL",
+              symbol: null,
+              detail: JSON.stringify({ date: "2026-12-01", oversold: 102, total: 298, ratio: "0.3423", threshold: "0.30" }),
+            },
+          ]
+        : [];
+    const items = await svc.listActivity("paper-default", 10);
+    expect(items[0]).toMatchObject({ level: "info", category: "system", title: "시장 폭 신호 — 과매도 비율 34.2%" });
+    expect(items[0].detail).toContain("298종목 중 RSI14 < 30 이 102종목");
+  });
 });

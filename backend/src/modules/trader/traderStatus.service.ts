@@ -320,6 +320,7 @@ const INFO_EVENTS = new Set([
   "SETTINGS_APPLIED",
   "SETTINGS_SEEDED",
   "UNIVERSE_SELECTED",
+  "BREADTH_SIGNAL",
   "RECOVERED",
 ]);
 
@@ -403,6 +404,18 @@ export function describeEvent(kind: string, detail: Json | null): EventText {
     case "UNIVERSE_SELECTED": {
       const syms = Array.isArray(d.symbols) ? (d.symbols as unknown[]).map(String) : [];
       return { ...base, category: "universe", title: `오늘의 종목 선정 (${syms.length}개)`, detail: syms.join(", ") || null, by: "engine" };
+    }
+    case "BREADTH_SIGNAL": {
+      // 엔진의 시장 폭 그림자 기록 — 주문과 무관 (과매도 비율이 기준 이상인 날)
+      const ratio = d.ratio == null ? null : String(d.ratio);
+      const pct = ratio && /^\d+(\.\d+)?$/.test(ratio) ? `${(Math.round(Number(ratio) * 1000) / 10).toString()}%` : "—";
+      return {
+        ...base,
+        category: "system",
+        title: `시장 폭 신호 — 과매도 비율 ${pct}`,
+        detail: `거래대금 상위 ${plain(d.total)}종목 중 RSI14 < 30 이 ${plain(d.oversold)}종목 (기준 ${plain(d.threshold) || "0.30"}). 기록만 하고 주문하지 않습니다`,
+        by: "engine",
+      };
     }
     case "ORDER_REJECTED": {
       const code = d.code == null ? null : String(d.code);

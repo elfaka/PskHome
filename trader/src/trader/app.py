@@ -10,6 +10,7 @@ from typing import Any
 from sqlalchemy import Engine as DbEngine
 from sqlalchemy import text
 
+from trader.breadth import BreadthRecorder
 from trader.broker.paper import PaperBroker
 from trader.clock import Clock, SimClock, SystemClock
 from trader.config import BootSettings, Settings
@@ -218,6 +219,8 @@ def build_engine(
         universe=universe,
         on_symbols=on_symbols,
         candles=candles,
+        # 시장 폭 그림자 기록 — 실시세(stocksim)일 때만. 주문과 무관하다
+        breadth=BreadthRecorder(store, stocksim_client(s)) if s.feed == "stocksim" else None,
     )
 
 

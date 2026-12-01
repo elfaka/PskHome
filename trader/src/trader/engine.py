@@ -31,6 +31,7 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 
+from trader.breadth import BreadthRecorder
 from trader.broker.base import Broker, OrderNotFound
 from trader.broker.paper import PaperBroker
 from trader.clock import KST, Clock, SimClock, kst_trade_date, to_kst
@@ -111,6 +112,7 @@ class Engine:
         universe: UniverseController | None = None,
         on_symbols: Callable[[list[str]], None] | None = None,
         candles: Callable[[str], Awaitable[list[Bar]]] | None = None,
+        breadth: BreadthRecorder | None = None,
     ) -> None:
         if sum(1 for s in strategies if not s.shadow) > 1:
             raise ValueError("주문하는 전략은 하나만 둘 수 있다")
@@ -136,6 +138,9 @@ class Engine:
         self.universe = universe
         self._on_symbols = on_symbols
         self._candles = candles
+        # 시장 폭 그림자 기록 (하루 한 번, 주문과 무관 — 감시 루프가 별도 작업으로 띄운다)
+        self.breadth = breadth
+        self._breadth_task: asyncio.Task[object] | None = None
         self.indicators: defaultdict[str, IndicatorBook] = defaultdict(IndicatorBook)
         self.positions: dict[str, Decimal] = {}
         self.protect: dict[str, _Protect] = {}
@@ -219,11 +224,15 @@ class Engine:
             self._safe_risk_event("ENGINE_ERROR", {"err": repr(e)[:500]})
             code = EXIT_FATAL
         finally:
-            for t in (watch_task, exec_task, ctx_task):
+            tasks = [watch_task, exec_task, ctx_task] + ([self._breadth_task] if self._breadth_task else [])
+            for t in tasks:
                 t.cancel()
-            for t in (watch_task, exec_task, ctx_task):
+            for t in tasks:
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await t
+            if self.breadth is not None:
+                with contextlib.suppress(Exception):
+                    await self.breadth.close()
             self._flush_quotes()
             await self.broker.close()
             if self.lock is not None:
@@ -737,7 +746,16 @@ class Engine:
             await self._poll_killswitch()
             self._poll_controls()
             await self._refresh_universe()
+            self._maybe_breadth()
             self._heartbeat()
+
+    def _maybe_breadth(self) -> None:
+        """장 마감 뒤 하루 한 번 시장 폭을 기록한다 — 몇 분 걸리므로 감시 루프를 막지 않게 따로 띄운다. 실패는 기록기 안에서 끝난다."""
+        if self.breadth is None:
+            return
+        now = self.clock.now()
+        if self.breadth.due(now):
+            self._breadth_task = asyncio.create_task(self.breadth.run(now), name="breadth")
 
     async def _poll_killswitch(self) -> None:
         self.killswitch.refresh()
