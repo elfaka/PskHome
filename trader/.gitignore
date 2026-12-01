@@ -22,3 +22,4 @@ data/etf/
 data-archive-stock/
 data/crypto/
 data/research/
+pytest-report.xml
