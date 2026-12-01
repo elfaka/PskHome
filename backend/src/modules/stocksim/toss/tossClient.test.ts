@@ -186,6 +186,22 @@ describe("createTossClient", () => {
     expect(rankings.url).toBe("https://toss.test/api/v1/rankings/investor-trading?count=20");
   });
 
+  it("passes the until cursor to the investor and short-selling endpoints only when given", async () => {
+    const t = setup((call) =>
+      call.url.endsWith("/oauth2/token") ? tokenResponse("tok") : json(200, { result: { records: [], nextUntil: null } })
+    );
+
+    await t.client.getInvestorTrading("005930", 60);
+    await t.client.getInvestorTrading("005930", 100, "2020-03-02");
+    await t.client.getShortSelling("005930", 100, "2020-03-02");
+
+    expect(t.calls.filter((c) => !c.url.endsWith("/oauth2/token")).map((c) => c.url)).toEqual([
+      "https://toss.test/api/v1/stocks/005930/investor-trading?count=60",
+      "https://toss.test/api/v1/stocks/005930/investor-trading?count=100&until=2020-03-02",
+      "https://toss.test/api/v1/stocks/005930/short-selling?count=100&until=2020-03-02",
+    ]);
+  });
+
   it("gives up after one retry when the token keeps being rejected", async () => {
     const t = setup((call) =>
       call.url.endsWith("/oauth2/token")

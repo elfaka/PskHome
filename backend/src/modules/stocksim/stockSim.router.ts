@@ -3,6 +3,7 @@ import { z } from "zod";
 
 import { HttpError } from "../../lib/httpError.js";
 import { getAnalysis } from "./analysis.service.js";
+import { getInvestorHistory, getShortSellingHistory } from "./flowHistory.service.js";
 import { getIndexHistory, getStockHistory } from "./history.service.js";
 import { getIntradayFlows, getInvestorRankings, parseRankingInvestor } from "./investorFlow.service.js";
 import { getIndexChart, getMarketInvestors, getMarketOverview } from "./market.service.js";
@@ -80,6 +81,15 @@ stockSimRouter.get("/stocksim/stocks/:symbol/analysis", async (req, res) => {
 // 최근 60거래일 투자자별 순매수·공매도 비중 (최신순)
 stockSimRouter.get("/stocksim/stocks/:symbol/investors", async (req, res) => {
   res.json(await marketData.getInvestorFlows(req.params.symbol));
+});
+
+// 투자자 동향·공매도 일별 과거 기록 한 페이지 (자동매매 팩터 검증 수집용) — until=YYYY-MM-DD 까지 최대 100일, 오래된 것부터, nextUntil 로 이어 받는다
+stockSimRouter.get("/stocksim/stocks/:symbol/investors/history", async (req, res) => {
+  res.json(await getInvestorHistory(req.params.symbol, req.query.until));
+});
+
+stockSimRouter.get("/stocksim/stocks/:symbol/short-selling/history", async (req, res) => {
+  res.json(await getShortSellingHistory(req.params.symbol, req.query.until));
 });
 
 // 오늘 외국인·기관 순매수 흐름 (서버가 모은 장중 잠정치 스냅샷)

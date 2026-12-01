@@ -188,8 +188,8 @@ export function createFakeTossClient(): FakeTossClient {
         currency: "KRW",
       };
     },
-    async getInvestorTrading(symbol, count) {
-      calls.push({ method: "getInvestorTrading", args: [symbol, count] });
+    async getInvestorTrading(symbol, count, until) {
+      calls.push({ method: "getInvestorTrading", args: until ? [symbol, count, until] : [symbol, count] });
       const vol = (net: number) => ({ buyVolume: "0", sellVolume: "0", netBuyVolume: String(net) });
       return {
         records: dailyTimes(count).map((t) => ({
@@ -204,8 +204,8 @@ export function createFakeTossClient(): FakeTossClient {
         nextUntil: null,
       };
     },
-    async getShortSelling(symbol, count) {
-      calls.push({ method: "getShortSelling", args: [symbol, count] });
+    async getShortSelling(symbol, count, until) {
+      calls.push({ method: "getShortSelling", args: until ? [symbol, count, until] : [symbol, count] });
       return {
         records: dailyTimes(count).map((t) => ({
           date: t.slice(0, 10),

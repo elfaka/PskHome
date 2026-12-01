@@ -46,10 +46,10 @@ export interface TossClient {
   getOrderbook(symbol: string): Promise<TossOrderbook>;
   getTrades(symbol: string, count: number): Promise<TossTrade[]>;
   getPriceLimits(symbol: string): Promise<TossPriceLimits>;
-  /** 국내 종목만. 최신순 */
-  getInvestorTrading(symbol: string, count: number): Promise<TossInvestorTradingPage>;
-  /** 국내 종목만. 최신순 */
-  getShortSelling(symbol: string, count: number): Promise<TossShortSellingPage>;
+  /** 국내 종목만. 최신순. `until`(YYYY-MM-DD, 그날 포함)은 이전 응답의 `nextUntil` — 과거로 넘길 때 */
+  getInvestorTrading(symbol: string, count: number, until?: string): Promise<TossInvestorTradingPage>;
+  /** 국내 종목만. 최신순. `until` 은 위와 같다 */
+  getShortSelling(symbol: string, count: number, until?: string): Promise<TossShortSellingPage>;
   /** 시장 지표(지수·국채) 현재가 */
   getIndicatorPrices(symbols: TossIndicatorSymbol[]): Promise<TossIndicatorPrice[]>;
   /** 시장 지표 캔들. 분봉은 지수만 된다. 최신순 */
@@ -210,13 +210,15 @@ export function createTossClient(options: TossClientOptions): TossClient {
     getOrderbook: (symbol) => get<TossOrderbook>("/api/v1/orderbook", { symbol }),
     getTrades: (symbol, count) => get<TossTrade[]>("/api/v1/trades", { symbol, count: String(count) }),
     getPriceLimits: (symbol) => get<TossPriceLimits>("/api/v1/price-limits", { symbol }),
-    getInvestorTrading: (symbol, count) =>
+    getInvestorTrading: (symbol, count, until) =>
       get<TossInvestorTradingPage>(`/api/v1/stocks/${encodeURIComponent(symbol)}/investor-trading`, {
         count: String(count),
+        ...(until ? { until } : {}),
       }),
-    getShortSelling: (symbol, count) =>
+    getShortSelling: (symbol, count, until) =>
       get<TossShortSellingPage>(`/api/v1/stocks/${encodeURIComponent(symbol)}/short-selling`, {
         count: String(count),
+        ...(until ? { until } : {}),
       }),
     getIndicatorPrices: (symbols) =>
       get<TossIndicatorPrice[]>("/api/v1/market-indicators/prices", { symbols: symbols.join(",") }),

@@ -80,7 +80,7 @@ export function parseInterval(raw: unknown): HistoryInterval {
 
 const STOCK_SYMBOL = /^[A-Z0-9]{1,12}$/;
 
-function parseStockSymbol(raw: string): string {
+export function parseStockSymbol(raw: string): string {
   const symbol = raw.trim().toUpperCase();
   if (!STOCK_SYMBOL.test(symbol)) throw HttpError.badRequest("종목 코드 형식이 아닙니다.", "INVALID_SYMBOL");
   return symbol;
