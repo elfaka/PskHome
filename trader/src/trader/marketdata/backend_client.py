@@ -22,7 +22,10 @@ from trader.clock import ensure_utc
 
 API_PREFIX = "/api"
 ALLOWED_PATHS = (
-    "/crypto/{market}/history",  # 코인 원화 일봉 (KRW-BTC·KRW-ETH) — 검증용 수집 (trader research crypto-collect)
+    "/crypto/{market}/history",  # 원화 일봉 (KRW-BTC·KRW-ETH) — 검증용 수집 (trader research crypto-collect)
+    "/crypto/{market}/trades",  # 최근 체결 50건 — 실시세 (feed=upbit)
+    "/crypto/{market}/orderbook",  # 호가 — 최우선 매수·매도 호가
+    "/crypto/{market}/candles",  # 1분봉 — 기동 때 지표 미리 채우기
 )
 
 _MARKET = re.compile(r"^KRW-[A-Z0-9]{2,10}$")
@@ -95,3 +98,37 @@ class BackendClient:
         if not isinstance(candles, list) or not (nxt is None or isinstance(nxt, str)):
             raise BackendError("crypto history 응답 형식 오류")
         return candles, nxt
+
+    async def trades(self, market: str) -> list[dict[str, Any]]:
+        """최근 체결 [{id, time, price, volume, side}] (오래된 것부터, 값은 문자열)."""
+        data = await self._get(f"/crypto/{self._market(market)}/trades")
+        trades = data.get("trades") if isinstance(data, dict) else None
+        if not isinstance(trades, list) or not all(isinstance(t, dict) for t in trades):
+            raise BackendError("trades 응답 형식 오류")
+        return trades
+
+    async def orderbook(self, market: str) -> dict[str, Any]:
+        """{time, bids: [{price, size}], asks: [{price, size}]} — 양쪽 다 최우선 호가부터."""
+        data = await self._get(f"/crypto/{self._market(market)}/orderbook")
+        if (
+            not isinstance(data, dict)
+            or not isinstance(data.get("bids"), list)
+            or not isinstance(data.get("asks"), list)
+        ):
+            raise BackendError("orderbook 응답 형식 오류")
+        return data
+
+    async def candles_1m(self, market: str, to: str | None = None) -> tuple[list[dict[str, Any]], str | None]:
+        """1분봉 한 페이지 (최대 200개, 오래된 것부터, 값은 문자열)와 더 과거 페이지의 to."""
+        data = await self._get(f"/crypto/{self._market(market)}/candles", {"to": to} if to else None)
+        candles = data.get("candles") if isinstance(data, dict) else None
+        nxt = data.get("nextTo") if isinstance(data, dict) else None
+        if not isinstance(candles, list) or not (nxt is None or isinstance(nxt, str)):
+            raise BackendError("candles 응답 형식 오류")
+        return candles, nxt
+
+    @staticmethod
+    def _market(market: str) -> str:
+        if not _MARKET.match(market):
+            raise BackendError(f"마켓 형식 오류: {market!r}")
+        return market

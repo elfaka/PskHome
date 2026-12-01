@@ -29,9 +29,19 @@ uv run trader status
 - **운영 DB 에는 접속하지 않는다.** 개발·테스트는 이 컨테이너만 쓴다.
 - CSV 재생: `TRADER_FEED=csv`, `TRADER_FEED_CSV_PATH=data/sample_ticks.csv` (모의 생성으로 만든 예시 데이터. 실제 시세 아님)
 
-### 실시세로 테스트
+### 실시세로 테스트 (업비트)
 
-업비트 실시세(백엔드 `/api/crypto/**` 경유)는 코인 전환 P2 에서 붙는다 (`docs/crypto-transition-plan.md`). 지금은 모의 생성·CSV 재생만 있다.
+운영 백엔드가 받는 **업비트 공개 시세**를 엔진이 읽어 가상매매한다. 엔진은 거래소 키가 없고 GET 만 한다.
+
+```powershell
+# .env 에서
+#   TRADER_FEED=upbit
+#   TRADER_PACE=realtime
+#   TRADER_BACKEND_BASE_URL=https://elfaka.kr   (개발 PC 는 운영 공개 API)
+uv run trader run
+```
+
+- 24시간 폴링한다. 기동 때 DB 봉이 모자라면 백엔드 1분봉으로 지표를 미리 채운다 (과거 봉으로 주문하지 않는다).
 
 ### 코인 검증 (research)
 

@@ -1,6 +1,7 @@
 import { HttpError } from "../../lib/httpError.js";
 import { TtlCache } from "../../lib/ttlCache.js";
-import { getUpbitClient, type UpbitDayCandle } from "./upbit/upbitClient.js";
+import { resetUpbitThrottle, throttled, upbitThrottle } from "./throttle.js";
+import { getUpbitClient, type UpbitCandle } from "./upbit/upbitClient.js";
 
 /**
  * 코인 원화 일봉 과거 기록 — 자동매매 코인 시험(C1~C3)용. KRW-BTC·KRW-ETH 만.
@@ -8,7 +9,7 @@ import { getUpbitClient, type UpbitDayCandle } from "./upbit/upbitClient.js";
  * 한 번에 업비트 한 페이지(최대 200일)만 돌려준다. 더 과거는 응답의 `nextTo` 를 다음 `to` 로 넘긴다.
  * 봉 시각은 KST 09:00 시작(`…T09:00:00+09:00`), 값은 **문자열**이다 (엔진은 Decimal 로만 받는다).
  *
- * 업비트 시세 조회 한도(초당 10회)는 이 서버의 공인 IP 기준이다 → 호출 간격 `cryptoThrottle`(200ms).
+ * 업비트 시세 조회 한도는 이 서버의 공인 IP 기준이다 → 모든 crypto 조회가 같은 호출 간격(`throttle.ts`)을 쓴다.
  * 최신 페이지만 60초 캐시하고 과거 페이지는 남기지 않는다 (`TtlCache` 는 만료 항목을 지우지 않는다).
  */
 
@@ -43,24 +44,15 @@ export interface CryptoHistoryPage {
   nextTo: string | null;
 }
 
-export const cryptoThrottle = { intervalMs: 200 };
+/** 예전 이름 — 모든 crypto 조회가 함께 쓰는 호출 간격 */
+export const cryptoThrottle = upbitThrottle;
 
 const latest = new TtlCache<CryptoHistoryPage>(60_000);
 const inflight = new Map<string, Promise<CryptoHistoryPage>>();
-let nextSlot = 0;
-
 export function resetCryptoHistoryCache(): void {
   latest.clear();
   inflight.clear();
-  nextSlot = 0;
-}
-
-async function throttled<T>(call: () => Promise<T>): Promise<T> {
-  const now = Date.now();
-  const wait = Math.max(0, nextSlot - now);
-  nextSlot = Math.max(now, nextSlot) + cryptoThrottle.intervalMs;
-  if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
-  return call();
+  resetUpbitThrottle();
 }
 
 export function parseMarket(raw: string): string {
@@ -73,7 +65,7 @@ export function parseMarket(raw: string): string {
 
 const str = (v: unknown): string => (typeof v === "number" && Number.isFinite(v) ? String(v) : "");
 
-function toCandle(c: UpbitDayCandle): HistoryCandle | null {
+export function toCandle(c: UpbitCandle): HistoryCandle | null {
   const kst = typeof c.candle_date_time_kst === "string" ? c.candle_date_time_kst : "";
   const candle = {
     time: `${kst}+09:00`,

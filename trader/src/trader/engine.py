@@ -26,6 +26,7 @@ import asyncio
 import contextlib
 import logging
 from collections import defaultdict
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal
@@ -102,6 +103,7 @@ class Engine:
         context: ContextProvider | None = None,
         controls: RuntimeControls | None = None,
         info: dict[str, object] | None = None,
+        candles: Callable[[str], Awaitable[list[Bar]]] | None = None,
     ) -> None:
         if sum(1 for s in strategies if not s.shadow) > 1:
             raise ValueError("주문하는 전략은 하나만 둘 수 있다")
@@ -124,6 +126,8 @@ class Engine:
         self.extra_bars = [BarAggregator(i) for i in cfg.extra_bar_intervals]
         # 지금 시세·판단을 보는 종목. 브로커 시세 구독이 이 set 을 그대로 참조한다
         self.active: set[str] = set(cfg.symbols)
+        # 기동 때 DB 봉이 모자라면 백엔드 1분봉으로 지표를 미리 채운다 (과거 봉으로 판단·주문하지 않는다)
+        self._candles = candles
         self.indicators: defaultdict[str, IndicatorBook] = defaultdict(IndicatorBook)
         self.positions: dict[str, Decimal] = {}
         self.protect: dict[str, _Protect] = {}
@@ -183,7 +187,7 @@ class Engine:
         )
         self._load_positions()
         self._restore_shadow_positions()
-        self._warm_up()
+        await self._warm_up()
         exec_task = asyncio.create_task(self._execution_loop(), name="executions")
         watch_task = asyncio.create_task(self._watch_loop(), name="watchdog")
         ctx_task = asyncio.create_task(self.context.run(), name="context")
@@ -231,10 +235,24 @@ class Engine:
             stop, take = self.store.latest_entry_levels(self.account_id, sym)
             self.protect[sym] = _Protect(stop, take)
 
-    def _warm_up(self) -> None:
-        """DB 에 쌓인 최근 봉으로 지표·전략을 채운다. 다음 봉과 이어지지 않으면 누락 감지가 다시 초기화한다."""
+    async def _warm_up(self) -> None:
+        """최근 봉으로 지표·전략을 채운다 — DB 봉, 모자라면 백엔드 1분봉 (진행 중인 봉은 쓰지 않는다).
+
+        다음 봉과 이어지지 않으면 누락 감지가 다시 초기화한다. 과거 봉으로 판단·주문하지 않는다.
+        """
         for sym in sorted(self.active):
-            self._feed_history(sym, self._db_bars(sym))
+            bars = self._db_bars(sym)
+            if len(bars) < self._need_bars and self._candles is not None and self.cfg.bar_interval_s == 60:
+                try:
+                    fetched = await self._candles(sym)
+                except Exception as e:
+                    log.warning("candle warm-up failed", extra=log_fields(symbol=sym, err=str(e)[:200]))
+                    fetched = []
+                current = bucket_start(self.clock.now(), self.cfg.bar_interval_s)
+                done = [b for b in fetched if b.start_ts < current]
+                if len(done) > len(bars):
+                    bars = done[-self._need_bars :]
+            self._feed_history(sym, bars)
 
     @property
     def _need_bars(self) -> int:

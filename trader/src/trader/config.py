@@ -47,8 +47,8 @@ class Settings(BaseSettings):
     log_json: bool = True
 
     # ── 시세 ──────────────────────────────────────────────────────────────
-    # synthetic: 모의 생성, csv: 파일 재생 (업비트 실시세는 코인 전환 P2 에서 붙인다)
-    feed: Literal["synthetic", "csv"] = "synthetic"
+    # synthetic: 모의 생성, csv: 파일 재생, upbit: 백엔드(/api/crypto)를 거친 업비트 실시세 (읽기 전용)
+    feed: Literal["synthetic", "csv", "upbit"] = "synthetic"
     # fast: 시세 시각대로 가상 시계를 움직이며 기다리지 않는다 (재생)
     # realtime: 실제 시각으로 돈다 (synthetic 만 지원)
     pace: Literal["fast", "realtime"] = "fast"
@@ -64,6 +64,8 @@ class Settings(BaseSettings):
 
     # 백엔드 공개 API — 개발 PC 는 운영 공개 주소, 운영 서버는 같은 네트워크의 백엔드
     backend_base_url: str = "https://elfaka.kr"
+    # feed=upbit 폴링 간격 (백엔드는 체결·호가를 1초 캐시한다)
+    upbit_poll_seconds: Decimal = Field(default=Decimal(2), ge=1)
 
     bar_interval_seconds: int = Field(default=60, ge=1)
     max_quote_age_seconds: int = Field(default=5, ge=1)
@@ -140,6 +142,8 @@ class Settings(BaseSettings):
             raise ValueError("feed=csv 이면 TRADER_FEED_CSV_PATH 가 필요하다")
         if self.feed == "csv" and self.pace == "realtime":
             raise ValueError("csv 재생은 pace=fast 만 지원한다")
+        if self.feed == "upbit" and self.pace != "realtime":
+            raise ValueError("feed=upbit 은 pace=realtime 이어야 한다")
         known = {"ma_cross"}
         if not self.strategies or set(self.strategies) - known:
             raise ValueError(f"strategies 는 {sorted(known)} 중에서 고른다")

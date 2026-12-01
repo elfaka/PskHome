@@ -8,7 +8,8 @@
 - 전환 계획·단계·결정 사항: [`docs/crypto-transition-plan.md`](../docs/crypto-transition-plan.md) (P0 정리 → P1 시장 규칙 → P2 업비트 시세 → P3 전략 → P4 화면 → P5 운영 전환)
 - **P0 정리 완료**: 주식 전용 코드(ML·스윙 검증·종목 자동 선정·시장 폭·수급/VIX 맥락·장중 점수 전략·토스 시세 피드)를 지웠다.
 - **P1 시장 규칙 완료**: 24시간·하루 경계 KST 09:00·업비트 호가 단위·최소 주문 5,000원·수량 소수 8자리(DB 0003)·상하한가 제거 (`market.py`).
-  엔진은 아직 합성 시세(synthetic)·CSV 재생으로만 돈다 (업비트 실시세는 P2). 백엔드·화면의 주식 전제는 P4.
+- **P2 업비트 실시세 완료**: 백엔드 `/api/crypto/:market/{trades,orderbook,candles}` + 엔진 `feed=upbit`(백엔드 경유 폴링, 체결 번호로 중복 제거).
+  기동 때 DB 봉이 모자라면 백엔드 1분봉으로 지표를 미리 채운다. 백엔드·화면의 주식 전제는 P4.
 - 주식 시절 보관: git 브랜치 `archive/stock-trader`·태그 `stock-trader-final-20261201`, 로컬 데이터 `trader/data-archive-stock/`, 운영 DB `trader`(그대로).
 - **운영 엔진 서버는 P5 전까지 배포하지 않는다.** 지금 이미지는 `TRADER_FEED=stocksim` 을 받지 않아 기동하지 않는다 (서버는 예전 주식 이미지로 돈다).
 
@@ -26,7 +27,8 @@ trader/
 │   ├── broker/base.py     # Broker 프로토콜 (시세·잔고·주문·취소·조회·실시간 구독)
 │   ├── broker/paper.py    # PaperBroker (가상 체결)
 │   ├── marketdata/        # MarketDataFeed 프로토콜, csv_replay, synthetic, bars(봉 집계·누락)
-│   │   ├── backend_client.py   # 백엔드 공개 API 읽기 전용(GET) 클라이언트 — 엔진 패키지의 유일한 네트워크 모듈
+│   │   ├── backend_client.py   # 백엔드 공개 API 읽기 전용(GET) 클라이언트 — 엔진 패키지의 유일한 네트워크 모듈 (/api/crypto 만)
+│   │   ├── upbit_feed.py       # feed=upbit: 백엔드 최근 체결·호가 폴링 → Quote (24시간, 체결 번호로 중복 제거, 전부 실패하면 대기 늘림)
 │   │   └── context.py          # 맥락 공급부 프로토콜 + NullContextProvider (주식 맥락 공급부는 지움)
 │   ├── indicators.py      # RSI·ATR·MACD·VWAP·SMA20·거래량 비율 (Decimal)
 │   ├── performance.py     # 신호 성과 평가 (5·15·30·60분 — 장 마감 기준은 없다)
@@ -52,7 +54,8 @@ trader/
 흐름: 시세 → 봉·지표 → 전략 판단(`strategy_decisions` 기록) → `RiskManager`(손절·목표가 계산) → `OrderGateway`(PENDING_NEW 선기록) → `Broker`.
 
 - **최종 목표는 자동 주문**이다 (사용자 결정, 2026-11-26). 지금은 가상 체결(PaperBroker)로 자동 주문한다.
-- **시세 출처**: 지금은 `synthetic`·`csv` 만. P2 에서 업비트 공개 시세를 백엔드 `/api/crypto/**` 로 받는다 (엔진은 거래소에 직접 연결하지 않는다).
+- **시세 출처**: 운영은 `feed=upbit` — 업비트 공개 시세를 백엔드 `/api/crypto/**` 로 받는다 (엔진은 거래소에 직접 연결하지 않고 키도 없다).
+  `TRADER_UPBIT_POLL_SECONDS`(기본 2초)마다 마켓별 최근 체결 50건·호가를 받는다 (백엔드 1초 캐시). 테스트는 `synthetic`·`csv`.
   개발 PC 는 `https://elfaka.kr`, 운영은 `http://pskhome-be-1:8080` (`TRADER_BACKEND_BASE_URL`).
 - **신호** BUY / SELL / HOLD / WAIT / EXIT. 주문하는 전략은 하나, 나머지는 그림자(신호·성과만).
 - **24시간 시장**: 장 시간·진입 마감·장마감 청산이 없다. 밤·주말에도 시세를 받고 손절·목표 규칙 청산이 돈다.

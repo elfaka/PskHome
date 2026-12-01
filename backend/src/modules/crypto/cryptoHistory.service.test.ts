@@ -106,7 +106,8 @@ describe("upbit client", () => {
     });
     await ok.getDayCandles("KRW-BTC", 200, "2026-06-01T00:00:00Z");
     expect(urls).toEqual(["https://upbit.test/v1/candles/days?market=KRW-BTC&count=200&to=2026-06-01T00%3A00%3A00Z"]);
-    expect(Object.keys(ok)).toEqual(["getDayCandles"]);
+    // 시세 조회만 있다 (주문·자산 API 없음)
+    expect(Object.keys(ok).sort()).toEqual(["getDayCandles", "getMinuteCandles", "getOrderbook", "getTradeTicks"]);
 
     const limited = createUpbitClient({
       baseUrl: "https://upbit.test/v1",

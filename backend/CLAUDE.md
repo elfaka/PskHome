@@ -136,8 +136,10 @@ Google Cloud Console 의 "승인된 리디렉션 URI" 와 묶여 있어서 마�
 
 | 파일 | 역할 |
 |---|---|
-| `upbit/upbitClient.ts` | 업비트 공개 시세 — 일봉 조회만 (키 없음, 주문·자산 API 없음). 429 는 `[upbit] 429` 로그 + 503 |
-| `cryptoHistory.service.ts` | 원화 일봉 한 페이지 `GET /api/crypto/:market/history?to=` (KRW-BTC·KRW-ETH 만, 200개, 오래된 것부터, 값은 문자열, KST 09:00 봉) — `cryptoThrottle`(200ms), 최신 페이지만 60초 캐시, 과거 페이지는 남기지 않는다 |
+| `upbit/upbitClient.ts` | 업비트 공개 시세 — 일봉·1분봉·최근 체결·호가 조회만 (키 없음, 주문·자산 API 없음). 429 는 `[upbit] 429 rate limited: <경로>` 로그 + 503 |
+| `throttle.ts` | 모든 crypto 조회가 함께 쓰는 업비트 호출 간격 (`upbitThrottle` 120ms — 서버 공인 IP 기준 한도 보호, 테스트는 0) |
+| `cryptoHistory.service.ts` | 원화 일봉 한 페이지 `GET /api/crypto/:market/history?to=` (KRW-BTC·KRW-ETH 만, 200개, 오래된 것부터, 값은 문자열, KST 09:00 봉). 최신 페이지만 60초 캐시, 과거 페이지는 남기지 않는다 |
+| `cryptoMarket.service.ts` | 엔진 실시세: `/crypto/:market/trades`(최근 체결 50건, 체결 번호·UTC 시각·방향, 1초 캐시) · `/orderbook`(최우선부터, 1초 캐시) · `/candles?to=`(1분봉 200개, 지표 미리 채우기, 최신만 20초 캐시) |
 | `crypto.router.ts` | `/api/crypto/**` (공개, GET 만) |
 
 ## 모의투자 모듈 (`modules/stocksim/`)
@@ -193,7 +195,7 @@ Google Cloud Console 의 "승인된 리디렉션 URI" 와 묶여 있어서 마�
 - 로그인 시 세션 ID 를 재발급한다(세션 고정 방지). 같은 쿠키의 Google 로그인(`session.passport`)은 옮겨 담는다
 - trader 로그인은 `session.trader` 에만 있다. Google 로그인으로는 `/api/trader/**` 를 통과할 수 없다
 - 매매 엔진은 Python(`../trader/`)이다 — **코인(업비트 원화) 자동매매로 전환 중** (`docs/crypto-transition-plan.md`).
-  엔진은 이 백엔드의 **`/api/crypto/**` 공개 GET 으로 시세를 읽는다** (지금은 검증용 일봉 `/crypto/:market/history` 만, 실시세는 P2).
+  엔진은 이 백엔드의 **`/api/crypto/**` 공개 GET 으로 시세를 읽는다** (`/crypto/:market/trades`·`/orderbook`·`/candles`, 검증용 일봉 `/history`).
   **이 응답 형태(필드 이름·시각의 오프셋 포함 ISO 형식·값은 문자열)를 바꾸면 엔진이 깨진다** — `trader/src/trader/marketdata/backend_client.py` 와 그 테스트를 함께 고친다.
   엔진은 거래소 키를 갖지 않는다. 업비트 호출 한도(서버 공인 IP 기준)는 이 백엔드의 간격·캐시가 지킨다.
   주식 시절에 엔진·검증용으로 붙였던 stocksim 조회(과거 1분봉·일봉, 수급·공매도 과거, 발행주식수, 종목군 목록)는 지웠다 (`archive/stock-trader`).

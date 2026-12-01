@@ -14,10 +14,13 @@ from trader.broker.paper import PaperBroker
 from trader.clock import Clock, SimClock, SystemClock
 from trader.config import BootSettings, Settings
 from trader.control import RuntimeControls, fee_schedule, resolve_settings, risk_limits, static_info
+from trader.domain import Bar
 from trader.engine import Engine, EngineConfig, StrategySlot
+from trader.marketdata.backend_client import BackendClient, dec, parse_ts
 from trader.marketdata.base import MarketDataFeed
 from trader.marketdata.csv_replay import CsvReplayFeed
 from trader.marketdata.synthetic import SyntheticFeed
+from trader.marketdata.upbit_feed import UpbitFeed
 from trader.risk.manager import RiskManager
 from trader.storage.db import InstanceLock, create_db_engine
 from trader.storage.models import SCHEMA_REVISION
@@ -45,7 +48,12 @@ def check_schema(db: DbEngine) -> None:
 
 
 def build_feed(s: Settings, clock: Clock) -> MarketDataFeed:
-    # 실시세(업비트, 백엔드 경유)는 P2 에서 붙인다. 지금은 모의 생성·CSV 재생만 있다
+    if s.feed == "upbit":
+        return UpbitFeed(
+            client=BackendClient(s.backend_base_url),
+            symbols=list(s.symbols),
+            poll_seconds=float(s.upbit_poll_seconds),
+        )
     if s.feed == "csv":
         assert s.feed_csv_path is not None
         return CsvReplayFeed(s.feed_csv_path)
@@ -123,6 +131,28 @@ def build_engine(
         participation_rate=s.participation_rate,
     )
     account_id = store.ensure_account(s.account_name, broker.name, "KRW", s.paper_initial_cash, clock.now())
+
+    async def candles(sym: str) -> list[Bar]:
+        """기동 때 지표 미리 채우기 — 백엔드 1분봉 최신 한 페이지 (업비트 실시세일 때만)."""
+        client = BackendClient(s.backend_base_url, timeout_s=15.0)
+        try:
+            raw, _ = await client.candles_1m(sym)
+        finally:
+            await client.close()
+        return [
+            Bar(
+                sym,
+                60,
+                parse_ts(c["time"]),
+                dec(c["open"]),
+                dec(c["high"]),
+                dec(c["low"]),
+                dec(c["close"]),
+                dec(c["volume"]),
+            )
+            for c in raw
+        ]
+
     info = static_info(s)
     info["symbols"] = list(symbols)
     return Engine(
@@ -151,4 +181,5 @@ def build_engine(
             poll_seconds=float(s.health_check_seconds),
         ),
         info=info,
+        candles=candles if s.feed == "upbit" else None,
     )

@@ -189,3 +189,10 @@ def test_logger_masks_args_fields_and_exceptions() -> None:
     assert payload["msg"] == "pw=***"
     assert payload["k"] == "***"
     assert "+09:00" in payload["ts"]
+
+
+def test_upbit_feed_needs_realtime_pace() -> None:
+    with pytest.raises(ValidationError):
+        make_settings(feed="upbit", pace="fast")
+    s = make_settings(feed="upbit", pace="realtime")
+    assert s.upbit_poll_seconds == Decimal(2) and s.backend_base_url == "https://elfaka.kr"
