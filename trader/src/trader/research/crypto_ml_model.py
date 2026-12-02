@@ -129,15 +129,45 @@ class Model:
         )
 
 
+class _Booster:
+    """lgb.train 결과를 Model 이 쓰는 모양(predict_proba·predict)으로 (scikit-learn 없이)."""
+
+    def __init__(self, booster: Any) -> None:
+        self.b = booster
+
+    def predict_proba(self, x: npt.NDArray[np.float32]) -> F:
+        p = np.asarray(self.b.predict(x), dtype=np.float64)
+        return np.column_stack([1 - p, p])
+
+    def predict(self, x: npt.NDArray[np.float32]) -> F:
+        return np.asarray(self.b.predict(x), dtype=np.float64)
+
+
+def _native(params: dict[str, Any], objective: str) -> dict[str, Any]:
+    """BASE_PARAMS(sklearn 이름) → lgb.train 이름. 값은 같다."""
+    p = {**BASE_PARAMS, **params}
+    return {
+        "objective": objective,
+        "learning_rate": p["learning_rate"],
+        "num_leaves": p["num_leaves"],
+        "min_data_in_leaf": p["min_child_samples"],
+        "bagging_fraction": p["subsample"],
+        "bagging_freq": p["subsample_freq"],
+        "feature_fraction": p["colsample_bytree"],
+        "seed": p["random_state"],
+        "verbose": p["verbose"],
+    }
+
+
 def fit_lgbm(x: npt.NDArray[np.float32], y: npt.NDArray[np.int8], net: F, params: dict[str, Any]) -> Model:
     import lightgbm as lgb
 
-    p = {**BASE_PARAMS, **params}
-    clf = lgb.LGBMClassifier(**p)
-    clf.fit(x, y)
-    reg = lgb.LGBMRegressor(**p)
-    reg.fit(x, net)
-    return Model(clf, reg)
+    rounds = int(BASE_PARAMS["n_estimators"])
+    clf = lgb.train(
+        _native(params, "binary"), lgb.Dataset(x, label=y.astype(np.float64)), num_boost_round=rounds
+    )
+    reg = lgb.train(_native(params, "regression"), lgb.Dataset(x, label=net), num_boost_round=rounds)
+    return Model(_Booster(clf), _Booster(reg))
 
 
 def train_rows(d: Loaded, mask: B, before: int) -> I64:

@@ -135,3 +135,16 @@ def test_bootstrap_share() -> None:
     assert bootstrap_positive(np.full(50, 0.01)) == 1.0
     assert bootstrap_positive(np.full(50, -0.01)) == 0.0
     assert bootstrap_positive(np.array([])) == 0.0
+
+
+def test_lightgbm_fits_without_scikit_learn() -> None:
+    """운영 의존성에 scikit-learn 이 없다 — lgb.train 으로 학습·예측된다."""
+    from trader.research.crypto_ml_model import fit_lgbm
+
+    rng = np.random.default_rng(0)
+    x = rng.random((600, 3)).astype(np.float32)
+    y = (x[:, 0] > 0.5).astype(np.int8)
+    m = fit_lgbm(x, y, np.where(y == 1, 0.01, -0.01), {"num_leaves": 15, "learning_rate": 0.1})
+    p, r = m.predict(x)
+    assert p.shape == (600,) and np.all((p >= 0) & (p <= 1))
+    assert p[y == 1].mean() > p[y == 0].mean() and r[y == 1].mean() > r[y == 0].mean()
