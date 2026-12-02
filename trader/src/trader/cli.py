@@ -9,6 +9,7 @@ trader research crypto-minutes-collect  KRW-BTC·KRW-ETH 1분봉 수집 (data/cr
 trader research crypto-ml-dataset       분봉 ML 시험 M-2 데이터셋 (입력값·후보 규칙·트리플 배리어 정답)
 trader research crypto-ml-baseline      분봉 ML 시험 M-3 규칙만 쓴 기준선 (최종 확인 구간 제외)
 trader research crypto-ml-validate      분봉 ML 시험 M-4 LightGBM 검증·최종 확인 1회·합격 판정
+trader research crypto-swing            중간 주기 추세 시험 W-0·W-1 (4시간봉·일봉 T1~T3 vs 보유 vs C2, 반반 섞기)
 trader research crypto --commission-buy ... 코인 C1 추세·C2 모멘텀·C3 변동성 타깃 vs 단순 보유 (data/research/crypto-<시각>/)
 
 운영 설정(수수료·한도 등)은 DB 에 있다 — halt/resume/status 는 trader.env 의 DB 접속 정보만으로 동작한다.
@@ -231,6 +232,23 @@ def cmd_research_crypto_ml_validate(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_research_crypto_swing(args: argparse.Namespace) -> int:
+    """중간 주기 추세 시험 W-0·W-1 (docs/crypto-swing-plan.md)."""
+    from pathlib import Path
+
+    from trader.research.crypto_swing import run_swing
+
+    src = Path(args.minutes)
+    missing = [m for m in ("KRW-BTC", "KRW-ETH") if not (src / f"{m}.csv.gz").exists()]
+    if missing:
+        print(f"1분봉 파일이 없다: {', '.join(missing)} (trader research crypto-minutes-collect)")
+        return 1
+    d = run_swing(src, Path(args.daily), Path(args.out), progress=lambda m: print(m, flush=True))
+    print(f"보고서: {d}")
+    print((d / "report.md").read_text(encoding="utf-8"))
+    return 0
+
+
 def cmd_research_crypto(args: argparse.Namespace) -> int:
     from decimal import Decimal
     from pathlib import Path
@@ -317,6 +335,10 @@ def main(argv: list[str] | None = None) -> int:
         "--dataset", default="", help="데이터셋 디렉터리 (기본: --out 아래 가장 최근 crypto-ml-dataset-*)"
     )
     mv.add_argument("--out", default="data/research")
+    sw = rs.add_parser("crypto-swing", help="중간 주기 추세 시험 W-0·W-1 (4시간봉·일봉)")
+    sw.add_argument("--minutes", default="data/crypto/minutes", help="crypto-minutes-collect 결과 디렉터리")
+    sw.add_argument("--daily", default="data/crypto", help="crypto-collect 일봉 (W-0 대조용)")
+    sw.add_argument("--out", default="data/research")
     cr = rs.add_parser(
         "crypto", help="코인 C1 추세·C2 시계열 모멘텀·C3 변동성 타깃 vs 단순 보유 (규칙·기준 고정)"
     )
@@ -344,6 +366,8 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_research_crypto_ml_baseline(args)
         if args.research_cmd == "crypto-ml-validate":
             return cmd_research_crypto_ml_validate(args)
+        if args.research_cmd == "crypto-swing":
+            return cmd_research_crypto_swing(args)
         return cmd_research_crypto(args)
 
     env = load_env_values()
