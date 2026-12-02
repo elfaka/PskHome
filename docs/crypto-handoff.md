@@ -117,7 +117,8 @@ P0(정리)·P1(시장 규칙)·P2(업비트 실시세)·P3(전략: C2 주간 목
 
 ### 이후
 - **분봉 ML 시험 진행 (2026-12-02)**: M-0·M-1 수집 완료 (BTC 478.8만·ETH 463.7만 1분봉, 2017-09-25~), 기간 확정 (계획서 5장),
-  M-2 데이터셋 완료 — `trader research crypto-ml-dataset` → `trader/data/research/crypto-ml-dataset-<시각>/` (git 밖). 다음은 M-3 기준선.
+  M-2 데이터셋 완료 — `trader research crypto-ml-dataset` → `trader/data/research/crypto-ml-dataset-<시각>/` (git 밖).
+  M-3 기준선 완료 — `trader research crypto-ml-baseline`: 규칙만 8개 조합 모두 거래당 −0.30~−0.35% (비용 전 ≈ 0, 계획서 5-1). 다음은 M-4 ML 검증.
   M-2 요약: 비용 필터를 넘는 후보의 평균 순수익이 모든 묶음에서 약 −0.3% (10bp) — 규칙만으로는 비용을 못 넘는다 (겹침 처리 전, 최종 구간 성과는 보지 않음).
 - **분봉 ML 시험 계획 (2026-12-02 승인)**: [`crypto-ml-plan.md`](crypto-ml-plan.md) — BTC·ETH 분봉, 규칙(돌파·눌림목) + LightGBM 필터, 트리플 배리어(비용 차감), 시간 순서 검증·최종 확인 1회, 합격 기준 고정. 사용자가 공유한 ChatGPT 설계안의 좋은 부분 반영, 알트코인은 나중. 사용자 질문 맥락: 이번 주 C2 가 현금이라 거래가 없자 "지금부터 거래"·"ML 투입" 을 물었다 (검증 안 된 규칙으로 바로 주문하지 않기로 설명)
 - 가상매매 몇 주 → 실계좌 조건 (`trader/CLAUDE.md` "이후 단계"). 업비트 API 키는 사용자가 **출금 권한 없이**·허용 IP 지정으로 발급

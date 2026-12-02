@@ -7,6 +7,7 @@ trader status                  잔고·포지션·미체결·킬스위치 상태
 trader research crypto-collect   KRW-BTC·KRW-ETH 원화 일봉 수집 (data/crypto/, 백엔드 /api/crypto)
 trader research crypto-minutes-collect  KRW-BTC·KRW-ETH 1분봉 수집 (data/crypto/minutes/, 분봉 ML 시험 M-1)
 trader research crypto-ml-dataset       분봉 ML 시험 M-2 데이터셋 (입력값·후보 규칙·트리플 배리어 정답)
+trader research crypto-ml-baseline      분봉 ML 시험 M-3 규칙만 쓴 기준선 (최종 확인 구간 제외)
 trader research crypto --commission-buy ... 코인 C1 추세·C2 모멘텀·C3 변동성 타깃 vs 단순 보유 (data/research/crypto-<시각>/)
 
 운영 설정(수수료·한도 등)은 DB 에 있다 — halt/resume/status 는 trader.env 의 DB 접속 정보만으로 동작한다.
@@ -196,6 +197,22 @@ def cmd_research_crypto_ml_dataset(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_research_crypto_ml_baseline(args: argparse.Namespace) -> int:
+    """분봉 ML 시험 M-3 — 규칙만 쓴 기준선 (한 번에 한 포지션, 최종 확인 구간 제외)."""
+    from pathlib import Path
+
+    from trader.research.crypto_ml_eval import latest_dataset, run_baseline
+
+    src = Path(args.dataset) if args.dataset else latest_dataset(Path(args.out))
+    if src is None or not src.exists():
+        print("데이터셋이 없다 (trader research crypto-ml-dataset)")
+        return 1
+    d = run_baseline(src, Path(args.out))
+    print(f"보고서: {d}")
+    print((d / "report.md").read_text(encoding="utf-8"))
+    return 0
+
+
 def cmd_research_crypto(args: argparse.Namespace) -> int:
     from decimal import Decimal
     from pathlib import Path
@@ -272,6 +289,11 @@ def main(argv: list[str] | None = None) -> int:
     md = rs.add_parser("crypto-ml-dataset", help="분봉 ML 시험 M-2 데이터셋 (BTC·ETH, S 1분봉·D 5분봉)")
     md.add_argument("--minutes", default="data/crypto/minutes", help="crypto-minutes-collect 결과 디렉터리")
     md.add_argument("--out", default="data/research")
+    mb = rs.add_parser("crypto-ml-baseline", help="분봉 ML 시험 M-3 규칙만 쓴 기준선")
+    mb.add_argument(
+        "--dataset", default="", help="데이터셋 디렉터리 (기본: --out 아래 가장 최근 crypto-ml-dataset-*)"
+    )
+    mb.add_argument("--out", default="data/research")
     cr = rs.add_parser(
         "crypto", help="코인 C1 추세·C2 시계열 모멘텀·C3 변동성 타깃 vs 단순 보유 (규칙·기준 고정)"
     )
@@ -295,6 +317,8 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_research_crypto_minutes(args)
         if args.research_cmd == "crypto-ml-dataset":
             return cmd_research_crypto_ml_dataset(args)
+        if args.research_cmd == "crypto-ml-baseline":
+            return cmd_research_crypto_ml_baseline(args)
         return cmd_research_crypto(args)
 
     env = load_env_values()
