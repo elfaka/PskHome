@@ -365,11 +365,38 @@ export interface TraderWeeklyRow {
   decisionDay: string | null;
 }
 
+/** T2 4시간 추세 그림자 판단 (엔진 strategy/swing.py t2_ema4h — 주문하지 않는다) */
+export interface TraderSwingRow {
+  id: number;
+  ts: string | null;
+  symbol: string;
+  /** HOLD (목표 1) / WAIT (목표 0 또는 판단 불가) */
+  action: string;
+  reason: string;
+  targetWeight: Dec | null;
+  ema20: Dec | null;
+  ema60: Dec | null;
+  close: Dec | null;
+  /** 판단한 4시간봉의 시작 (UTC ISO) */
+  barTs: string | null;
+  delayMinutes: number | null;
+}
+
+export interface TraderSwing {
+  strategyId: string;
+  /** 다음 4시간봉 판단 (KST 01·05·09·13·17·21시, UTC ISO) */
+  nextDecisionAt: string;
+  /** 마켓마다 최근 판단 (최신부터). 엔진에 T2 가 없으면 빈 배열 */
+  rows: TraderSwingRow[];
+}
+
 export interface TraderWeekly {
   /** 다음 판단 (월요일 09:00 KST, UTC ISO) */
   nextDecisionAt: string;
   /** 전략·마켓마다 최근 판단 (최신부터) */
   rows: TraderWeeklyRow[];
+  /** T2 4시간 추세 그림자 (예전 백엔드는 보내지 않는다) */
+  swing?: TraderSwing;
 }
 
 export interface TraderTripStats {

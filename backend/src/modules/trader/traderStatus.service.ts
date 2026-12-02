@@ -425,6 +425,8 @@ const ORDER_STATUS: Record<string, string> = { REJECTED: "주문 거부", CANCEL
 
 /** 엔진 주간 목표 비중 전략 — c2_momentum 이 주문하고 c1_trend·c3_vol 은 그림자 (traderCharts.WEEKLY_STRATEGIES 와 같다) */
 const WEEKLY_ORDER_ID = "c2_momentum";
+/** T2 4시간 추세 그림자 (traderCharts.SWING_STRATEGY 와 같다) */
+const SWING_ID = "t2_ema4h";
 const WEEKLY_SHADOW: [string, string][] = [
   ["c1_trend", "C1"],
   ["c3_vol", "C3"],
@@ -528,6 +530,49 @@ async function weeklyActivity(limit: number): Promise<TraderActivity[]> {
     });
 }
 
+/**
+ * T2 4시간 추세 그림자 → 활동 로그 줄. 4시간마다 쌓이면 다른 기록을 가리므로 **목표가 바뀐 판단만** 한 줄 (첫 판단 포함).
+ */
+async function swingActivity(limit: number): Promise<TraderActivity[]> {
+  const rows = await traderQuery<Row>(
+    `SELECT id, ts, symbol, reason, tw, prev_tw FROM (
+       SELECT id, ts, symbol, reason, tw, LAG(tw) OVER (PARTITION BY symbol ORDER BY id) AS prev_tw
+         FROM (
+           SELECT id, ts, symbol, reason, ${jv("$.target_weight")} AS tw
+             FROM strategy_decisions WHERE strategy_id = ?
+            ORDER BY id DESC LIMIT 500
+         ) recent
+     ) x
+     WHERE prev_tw IS NULL OR NOT (tw <=> prev_tw)
+     ORDER BY id DESC LIMIT ?`,
+    [SWING_ID, limit]
+  );
+  return rows.map((r): TraderActivity => {
+    const tw = str(r.tw);
+    const first = r.prev_tw == null;
+    const word = tw == null ? "판단 불가" : Number(tw) > 0 ? "보유" : "현금";
+    const title = first ? `T2 그림자 첫 판단 — ${word}` : `T2 그림자 — ${word === "보유" ? "보유로" : `${word}으로`} 전환`;
+    const detail = `${String(r.reason ?? "")} · 주문하지 않음 (4시간 추세 기록만)`;
+    return {
+      id: `swing-${String(r.id)}`,
+      ts: utcIso(str(r.ts)),
+      level: "info",
+      source: "decision",
+      kind: "SWING_DECISION",
+      symbol: str(r.symbol),
+      category: "decision",
+      title,
+      detail,
+      code: null,
+      strategyId: SWING_ID,
+      by: "engine",
+      diff: null,
+      groupKey: `swing-${String(r.id)}`,
+      message: `${title} · ${detail}`,
+    };
+  });
+}
+
 /** 체결 · 주문 실패 · 위험 이벤트를 시간순으로 합친다 (최근 limit 건). */
 export async function listActivity(accountName: string, limit: number): Promise<TraderActivity[]> {
   const fills = await traderQuery<Row>(
@@ -546,7 +591,7 @@ export async function listActivity(accountName: string, limit: number): Promise<
     "SELECT id, ts, kind, symbol, detail FROM risk_events ORDER BY id DESC LIMIT ?",
     [limit]
   );
-  const decisions = await weeklyActivity(limit);
+  const decisions = [...(await weeklyActivity(limit)), ...(await swingActivity(limit))];
 
   const out: TraderActivity[] = [
     ...fills.map((f): TraderActivity => {

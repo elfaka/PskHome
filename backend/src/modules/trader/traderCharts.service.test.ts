@@ -102,7 +102,7 @@ describe("trader charts", () => {
 
   it("lists the weekly decisions per strategy and market", async () => {
     db.answer = (sql) =>
-      sql.includes("ROW_NUMBER()")
+      sql.includes("PARTITION BY strategy_id")
         ? [
             {
               id: 7, ts: "2026-11-30 00:01:01.000000", strategy_id: "c2_momentum", symbol: "KRW-BTC", action: "BUY",
@@ -127,8 +127,39 @@ describe("trader charts", () => {
       week: "2026-11-30", decisionDay: "2026-11-29",
     });
     expect(w.rows[1]).toMatchObject({ strategyId: "c1_trend", shadow: true, late: true, delayMinutes: 75, currentWeight: null });
-    const q = db.queries.find((x) => x.sql.includes("ROW_NUMBER()"));
+    const q = db.queries.find((x) => x.sql.includes("PARTITION BY strategy_id"));
     expect(q?.params).toEqual(["c2_momentum", "c1_trend", "c3_vol", 12]);
+    expect(w.swing).toEqual({ strategyId: "t2_ema4h", nextDecisionAt: "2026-12-01T04:00:00.000Z", rows: [] });
+  });
+
+  it("lists the T2 4-hour shadow decisions per market", async () => {
+    db.answer = (sql) =>
+      sql.includes("PARTITION BY symbol")
+        ? [
+            {
+              id: 31, ts: "2026-12-02 00:01:05.000000", symbol: "KRW-BTC", action: "HOLD", reason: "4시간 EMA20 > EMA60 → 보유",
+              bar_ts: "2026-12-01 20:00:00.000000", target_weight: "1", ema20: "131000000.5", ema60: "129500000.25",
+              close_price: "132000000", delay_minutes: "1",
+            },
+          ]
+        : [];
+    const w = await svc.getWeekly(new Date("2026-12-02T00:30:00Z"));
+    expect(w.swing.nextDecisionAt).toBe("2026-12-02T04:00:00.000Z");
+    expect(w.swing.rows).toEqual([
+      {
+        id: 31, ts: "2026-12-02T00:01:05.000Z", symbol: "KRW-BTC", action: "HOLD", reason: "4시간 EMA20 > EMA60 → 보유",
+        targetWeight: "1", ema20: "131000000.5", ema60: "129500000.25", close: "132000000", barTs: "2026-12-01T20:00:00.000Z",
+        delayMinutes: 1,
+      },
+    ]);
+    const q = db.queries.find((x) => x.sql.includes("PARTITION BY symbol"));
+    expect(q?.params).toEqual(["t2_ema4h", 12]);
+  });
+
+  it("next 4-hour decision is the next UTC 4-hour boundary", () => {
+    expect(svc.nextSwingDecision(new Date("2026-12-02T00:00:00Z"))).toBe("2026-12-02T04:00:00.000Z");
+    expect(svc.nextSwingDecision(new Date("2026-12-02T03:59:59Z"))).toBe("2026-12-02T04:00:00.000Z");
+    expect(svc.nextSwingDecision(new Date("2026-12-02T22:10:00Z"))).toBe("2026-12-03T00:00:00.000Z");
   });
 
   it("summarises today's costs, round trips and rejection reasons", async () => {

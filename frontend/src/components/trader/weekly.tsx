@@ -1,10 +1,10 @@
 "use client";
 
-import type { TraderWeekly, TraderWeeklyRow } from "@/api/trader";
+import type { TraderSwing, TraderWeekly, TraderWeeklyRow } from "@/api/trader";
 import Alert from "@/components/ui/Alert";
 import Badge from "@/components/ui/Badge";
 import { cn } from "@/lib/cn";
-import { formatKst, formatRatioPct } from "@/lib/trader/decimal";
+import { formatDec, formatKst, formatRatioPct } from "@/lib/trader/decimal";
 import { actionLabel, RISK_RESULT, splitRiskReason, strategyLabel, WEEKLY_STRATEGY_IDS } from "@/lib/trader/labels";
 
 import { SymbolText } from "./names";
@@ -55,6 +55,49 @@ function perWeek(list: TraderWeeklyRow[]): TraderWeeklyRow[] {
     seen.add(k);
     return true;
   });
+}
+
+/** T2 4시간 추세 그림자 — 기록이 있을 때만 보인다 (엔진 trader.env 에 t2_ema4h 를 넣어야 생긴다) */
+function SwingBlock({ swing, markets }: { swing: TraderSwing; markets: string[] }) {
+  const latest = new Map<string, TraderSwing["rows"][number]>();
+  for (const r of swing.rows) if (!latest.has(r.symbol) || latest.get(r.symbol)!.id < r.id) latest.set(r.symbol, r);
+  const syms = [...new Set([...markets, ...latest.keys()])].filter((s) => latest.has(s)).sort();
+  return (
+    <div className="mt-4" role="group" aria-label="T2 4시간 추세 (그림자)">
+      <div className="mb-1.5 flex flex-wrap items-baseline justify-between gap-2">
+        <p className="text-[12px] font-medium text-fg">
+          T2 4시간 추세 <Badge tone="neutral">그림자 — 주문 없음</Badge>
+        </p>
+        <span className="text-[11px] text-fg-subtle tabular-nums">다음 판단 {formatKst(swing.nextDecisionAt)} (4시간마다)</span>
+      </div>
+      <DataTable head={["마켓", "T2 목표", "EMA20", "EMA60", "판단한 4시간봉", "판단 시각"]}>
+        {syms.map((sym) => {
+          const r = latest.get(sym)!;
+          return (
+            <tr key={sym} className="border-b border-line/60">
+              <td className={td}>
+                <SymbolText symbol={sym} />
+              </td>
+              <td className={td} title={r.reason}>
+                <Badge tone={targetTone(r.targetWeight)}>{targetText(r.targetWeight)}</Badge>
+              </td>
+              <td className={num}>{r.ema20 != null ? formatDec(r.ema20, 0) : "—"}</td>
+              <td className={num}>{r.ema60 != null ? formatDec(r.ema60, 0) : "—"}</td>
+              <td className={cn(td, "tabular-nums")}>{r.barTs ? `${formatKst(r.barTs)} ~ 4시간` : "—"}</td>
+              <td className={cn(td, "tabular-nums")}>
+                {formatKst(r.ts)}
+                {r.delayMinutes != null && r.delayMinutes >= 10 && (
+                  <span className="ml-1">
+                    <Badge tone="warning">{r.delayMinutes}분 늦음</Badge>
+                  </span>
+                )}
+              </td>
+            </tr>
+          );
+        })}
+      </DataTable>
+    </div>
+  );
 }
 
 export function WeeklySection({
@@ -155,6 +198,8 @@ export function WeeklySection({
           })}
         </div>
       )}
+
+      {data?.swing && data.swing.rows.length > 0 && <SwingBlock swing={data.swing} markets={markets} />}
     </Section>
   );
 }

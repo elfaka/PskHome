@@ -293,4 +293,25 @@ describe("weekly decisions in the activity log", () => {
     const q = db.queries.find((x) => x.sql.includes("FROM strategy_decisions WHERE strategy_id IN"));
     expect(q?.params).toEqual(["c2_momentum", "c1_trend", "c3_vol", 30]);
   });
+
+  it("adds a T2 shadow line only when its 4-hour target changes", async () => {
+    db.answer = (sql) =>
+      sql.includes("FROM strategy_decisions WHERE strategy_id = ?")
+        ? [
+            // SQL 이 목표가 바뀐 판단만 돌려준다 (LAG) — 최신부터
+            { id: 41, ts: "2026-12-02 04:01:00.000000", symbol: "KRW-BTC", reason: "4시간 EMA20 <= EMA60 → 현금", tw: "0", prev_tw: "1" },
+            { id: 30, ts: "2026-12-01 20:01:00.000000", symbol: "KRW-BTC", reason: "4시간 EMA20 > EMA60 → 보유", tw: "1", prev_tw: null },
+          ]
+        : [];
+    const items = await svc.listActivity("paper-default", 10);
+    expect(items.map((a) => [a.id, a.title])).toEqual([
+      ["swing-41", "T2 그림자 — 현금으로 전환"],
+      ["swing-30", "T2 그림자 첫 판단 — 보유"],
+    ]);
+    expect(items[0]).toMatchObject({ source: "decision", category: "decision", kind: "SWING_DECISION", strategyId: "t2_ema4h", level: "info" });
+    expect(items[0].detail).toContain("주문하지 않음");
+    const q = db.queries.find((x) => x.sql.includes("FROM strategy_decisions WHERE strategy_id = ?"));
+    expect(q?.sql).toContain("LAG(tw)");
+    expect(q?.params).toEqual(["t2_ema4h", 10]);
+  });
 });

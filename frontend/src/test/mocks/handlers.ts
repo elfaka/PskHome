@@ -182,6 +182,20 @@ export const mockTraderStrategies = [
 
 export const mockTraderWeekly = {
   nextDecisionAt: "2026-11-30T00:00:00.000Z",
+  swing: {
+    strategyId: "t2_ema4h",
+    nextDecisionAt: "2026-11-26T04:00:00.000Z",
+    rows: [
+      {
+        id: 40, ts: "2026-11-26T00:01:05.000Z", symbol: "KRW-BTC", action: "HOLD", reason: "4시간 EMA20 > EMA60 → 보유",
+        targetWeight: "1", ema20: "131000000.5", ema60: "129500000.25", close: "132000000", barTs: "2026-11-25T20:00:00.000Z", delayMinutes: 1,
+      },
+      {
+        id: 39, ts: "2026-11-26T00:01:05.000Z", symbol: "KRW-ETH", action: "WAIT", reason: "4시간 EMA20 <= EMA60 → 현금",
+        targetWeight: "0", ema20: "4100000", ema60: "4200000", close: "4050000", barTs: "2026-11-25T20:00:00.000Z", delayMinutes: 25,
+      },
+    ],
+  },
   rows: [
     {
       id: 12, ts: "2026-11-23T00:01:01.000Z", strategyId: "c2_momentum", symbol: "KRW-BTC", shadow: false, action: "BUY",

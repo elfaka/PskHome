@@ -52,7 +52,7 @@ describe("TraderDashboard", () => {
     expect(within(weekly).getByRole("note")).toHaveTextContent("BTC −51%, ETH −60%");
     expect(await within(weekly).findByText("+6.10%")).toBeInTheDocument(); // 28일 수익률
     expect(within(weekly).getAllByText("보유 100%").length).toBeGreaterThanOrEqual(2); // C2 BTC + C1 그림자
-    expect(within(weekly).getByText("현금 (0%)")).toBeInTheDocument(); // C2 ETH
+    expect(within(weekly).getAllByText("현금 (0%)").length).toBe(2); // C2 ETH + T2 그림자 ETH
     expect(within(weekly).getByText("보유 73%")).toBeInTheDocument(); // C3 그림자 0.7312
     expect(within(weekly).getByText("주문 승인")).toBeInTheDocument();
     expect(within(weekly).getAllByText("비트코인").length).toBeGreaterThan(0); // 마켓 이름
@@ -60,6 +60,30 @@ describe("TraderDashboard", () => {
     const history = within(weekly).getByLabelText("C2 지난 주 목표");
     expect(within(history).getByText("11-23 보유")).toBeInTheDocument();
     expect(within(history).getByText("11-16 현금")).toBeInTheDocument();
+  });
+
+  it("shows the T2 4-hour shadow targets under the weekly panel", async () => {
+    renderDashboard();
+    const weekly = await screen.findByRole("region", { name: "주간 판단 (목표 비중)" });
+    const t2 = await within(weekly).findByRole("group", { name: "T2 4시간 추세 (그림자)" });
+    expect(within(t2).getByText("그림자 — 주문 없음")).toBeInTheDocument();
+    expect(within(t2).getByText("보유 100%")).toBeInTheDocument(); // BTC
+    expect(within(t2).getByText("현금 (0%)")).toBeInTheDocument(); // ETH
+    expect(within(t2).getByText("131,000,001")).toBeInTheDocument(); // EMA20 (원 단위 반올림)
+    expect(within(t2).getByText("25분 늦음")).toBeInTheDocument();
+  });
+
+  it("hides the T2 block when the engine has no T2 decisions", async () => {
+    const { mockTraderWeekly } = await import("@/test/mocks/handlers");
+    server.use(
+      http.get("/api/trader/weekly", () =>
+        HttpResponse.json({ ...mockTraderWeekly, swing: { ...mockTraderWeekly.swing, rows: [] } })
+      )
+    );
+    renderDashboard();
+    const weekly = await screen.findByRole("region", { name: "주간 판단 (목표 비중)" });
+    expect(await within(weekly).findByText("+6.10%")).toBeInTheDocument();
+    expect(within(weekly).queryByRole("group", { name: "T2 4시간 추세 (그림자)" })).not.toBeInTheDocument();
   });
 
   it("marks a decision taken late (engine was down on Monday)", async () => {

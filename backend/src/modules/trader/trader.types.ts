@@ -309,11 +309,40 @@ export interface TraderWeeklyRow {
   decisionDay: string | null;
 }
 
+/** T2 4시간 추세 그림자 판단 한 건 (엔진 engine._swing_decide, 전략 t2_ema4h) */
+export interface TraderSwingRow {
+  id: number;
+  ts: string | null;
+  symbol: string;
+  /** HOLD (목표 1) / WAIT (목표 0 또는 판단 불가) */
+  action: string;
+  reason: string;
+  /** 목표 비중 "1" / "0" (판단할 수 없으면 null) */
+  targetWeight: Dec | null;
+  ema20: Dec | null;
+  ema60: Dec | null;
+  close: Dec | null;
+  /** 판단한 4시간봉의 시작 (UTC ISO) */
+  barTs: string | null;
+  /** 4시간봉이 끝난 뒤 몇 분 만에 판단했는지 */
+  delayMinutes: number | null;
+}
+
+export interface TraderSwing {
+  strategyId: string;
+  /** 다음 4시간봉 판단 시각 (KST 01·05·09·13·17·21시, UTC ISO) */
+  nextDecisionAt: string;
+  /** 마켓마다 최근 판단 (최신부터). 엔진에 T2 가 없으면 빈 배열 */
+  rows: TraderSwingRow[];
+}
+
 export interface TraderWeekly {
   /** 다음 주간 판단 시각 (월요일 09:00 KST, UTC ISO) */
   nextDecisionAt: string;
   /** 전략·마켓마다 최근 판단 (최신부터) */
   rows: TraderWeeklyRow[];
+  /** T2 4시간 추세 그림자 (docs/crypto-t2-shadow-plan.md) */
+  swing: TraderSwing;
 }
 
 export interface TraderTripStats {

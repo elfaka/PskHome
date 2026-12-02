@@ -223,6 +223,15 @@ export function nextWeeklyDecision(now: Date): string {
   return d.toISOString();
 }
 
+/** 엔진 4시간봉 그림자 전략 (trader/src/trader/strategy/swing.py) — 주문하지 않는다 */
+export const SWING_STRATEGY = "t2_ema4h";
+const FOUR_HOURS_MS = 4 * 3600_000;
+
+/** 다음 4시간봉 판단 시각 — 다음 UTC 4시간 경계 (KST 01·05·09·13·17·21시) */
+export function nextSwingDecision(now: Date): string {
+  return new Date((Math.floor(now.getTime() / FOUR_HOURS_MS) + 1) * FOUR_HOURS_MS).toISOString();
+}
+
 const bool = (v: unknown): boolean => v === true || v === 1 || v === "true" || v === "1";
 const intOrNull = (v: unknown): number | null => (v == null || v === "" ? null : Number(v));
 
@@ -230,7 +239,7 @@ const intOrNull = (v: unknown): number | null => (v == null || v === "" ? null :
  * 주간 판단 — 전략·마켓마다 최근 판단 historyPerGroup 개 (최신부터).
  * 판단 기록 inputs: target_weight·return_28d·current_weight·late·delay_minutes·week·decision_day (엔진 engine._weekly_decide)
  */
-export async function getWeekly(now = new Date(), historyPerGroup = 12): Promise<TraderWeekly> {
+export async function getWeekly(now = new Date(), historyPerGroup = 12, swingPerSymbol = 12): Promise<TraderWeekly> {
   const ids = [...WEEKLY_STRATEGIES];
   const rows = await traderQuery<Row>(
     `SELECT * FROM (
@@ -247,7 +256,37 @@ export async function getWeekly(now = new Date(), historyPerGroup = 12): Promise
      ) x WHERE rn <= ? ORDER BY strategy_id, symbol, id DESC`,
     [...ids, historyPerGroup]
   );
+  const swing = await traderQuery<Row>(
+    `SELECT * FROM (
+       SELECT id, ts, symbol, action, reason, bar_ts,
+              ${jsonVal("$.target_weight")} AS target_weight,
+              ${jsonVal("$.ema20")} AS ema20,
+              ${jsonVal("$.ema60")} AS ema60,
+              ${jsonVal("$.close")} AS close_price,
+              ${jsonVal("$.delay_minutes")} AS delay_minutes,
+              ROW_NUMBER() OVER (PARTITION BY symbol ORDER BY id DESC) AS rn
+         FROM strategy_decisions WHERE strategy_id = ?
+     ) x WHERE rn <= ? ORDER BY symbol, id DESC`,
+    [SWING_STRATEGY, swingPerSymbol]
+  );
   return {
+    swing: {
+      strategyId: SWING_STRATEGY,
+      nextDecisionAt: nextSwingDecision(now),
+      rows: swing.map((r) => ({
+        id: Number(r.id),
+        ts: utcIso(str(r.ts)),
+        symbol: reqStr(r.symbol),
+        action: reqStr(r.action),
+        reason: reqStr(r.reason),
+        targetWeight: str(r.target_weight),
+        ema20: str(r.ema20),
+        ema60: str(r.ema60),
+        close: str(r.close_price),
+        barTs: utcIso(str(r.bar_ts)),
+        delayMinutes: intOrNull(r.delay_minutes),
+      })),
+    },
     nextDecisionAt: nextWeeklyDecision(now),
     rows: rows.map((r) => ({
       id: Number(r.id),
