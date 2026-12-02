@@ -43,6 +43,8 @@ trader/
 │   ├── control.py         # 운영 설정(DB 원본)·첫 옮기기(resolve_settings)·실시간 반영, 전략 스위치, 적용값·상태 신호 기록 (engine_state)
 │   ├── research/          # 검증 (엔진 실행 경로와 분리, DB 안 씀, 결과는 data/ 아래 git 밖)
 │   │   ├── crypto.py      #   코인 시험 K-0: KRW-BTC·ETH 일봉, C1 200일선·C2 28일 모멘텀·C3 변동성 타깃 vs 단순 보유 (trader research crypto)
+│   │   ├── minutes.py     #   분봉 ML 시험 M-1: 1분봉 수집 (백엔드 경유, 이어받기) — research crypto-minutes-collect
+│   │   ├── crypto_ml.py   #   분봉 ML 시험 M-2: 입력값·후보 규칙·트리플 배리어 정답 — research crypto-ml-dataset (docs/crypto-ml-plan.md)
 │   │   ├── daily.py       #   일봉 CSV 읽기 (평가용 float)
 │   │   └── costs.py       #   검증용 비용 (수수료·세금·슬리피지, 기본값 없음)
 │   ├── recovery.py        # 재시작 복구

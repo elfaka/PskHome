@@ -6,6 +6,7 @@ trader resume                  킬스위치 끄기
 trader status                  잔고·포지션·미체결·킬스위치 상태 (JSON)
 trader research crypto-collect   KRW-BTC·KRW-ETH 원화 일봉 수집 (data/crypto/, 백엔드 /api/crypto)
 trader research crypto-minutes-collect  KRW-BTC·KRW-ETH 1분봉 수집 (data/crypto/minutes/, 분봉 ML 시험 M-1)
+trader research crypto-ml-dataset       분봉 ML 시험 M-2 데이터셋 (입력값·후보 규칙·트리플 배리어 정답)
 trader research crypto --commission-buy ... 코인 C1 추세·C2 모멘텀·C3 변동성 타깃 vs 단순 보유 (data/research/crypto-<시각>/)
 
 운영 설정(수수료·한도 등)은 DB 에 있다 — halt/resume/status 는 trader.env 의 DB 접속 정보만으로 동작한다.
@@ -175,6 +176,26 @@ def cmd_research_crypto_minutes(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_research_crypto_ml_dataset(args: argparse.Namespace) -> int:
+    """분봉 ML 시험 M-2 — 입력값·후보 규칙·정답 (docs/crypto-ml-plan.md 4장)."""
+    from datetime import datetime
+    from pathlib import Path
+
+    from trader.clock import KST
+    from trader.research.crypto_ml import run
+
+    src = Path(args.minutes)
+    missing = [m for m in ("KRW-BTC", "KRW-ETH") if not (src / f"{m}.csv.gz").exists()]
+    if missing:
+        print(f"1분봉 파일이 없다: {', '.join(missing)} (trader research crypto-minutes-collect)")
+        return 1
+    out = Path(args.out) / f"crypto-ml-dataset-{datetime.now(KST).strftime('%Y%m%d-%H%M%S')}"
+    d = run(src, out)
+    print(f"데이터셋: {d}")
+    print((d / "report.md").read_text(encoding="utf-8"))
+    return 0
+
+
 def cmd_research_crypto(args: argparse.Namespace) -> int:
     from decimal import Decimal
     from pathlib import Path
@@ -248,6 +269,9 @@ def main(argv: list[str] | None = None) -> int:
     cm.add_argument(
         "--max-pages", type=int, default=None, help="이만큼 받고 멈춘다 (다시 실행하면 이어받는다)"
     )
+    md = rs.add_parser("crypto-ml-dataset", help="분봉 ML 시험 M-2 데이터셋 (BTC·ETH, S 1분봉·D 5분봉)")
+    md.add_argument("--minutes", default="data/crypto/minutes", help="crypto-minutes-collect 결과 디렉터리")
+    md.add_argument("--out", default="data/research")
     cr = rs.add_parser(
         "crypto", help="코인 C1 추세·C2 시계열 모멘텀·C3 변동성 타깃 vs 단순 보유 (규칙·기준 고정)"
     )
@@ -269,6 +293,8 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_research_crypto_collect(args)
         if args.research_cmd == "crypto-minutes-collect":
             return cmd_research_crypto_minutes(args)
+        if args.research_cmd == "crypto-ml-dataset":
+            return cmd_research_crypto_ml_dataset(args)
         return cmd_research_crypto(args)
 
     env = load_env_values()
