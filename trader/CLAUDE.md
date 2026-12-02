@@ -35,7 +35,7 @@ trader/
 │   │   └── context.py          # 맥락 공급부 프로토콜 + NullContextProvider (주식 맥락 공급부는 지움)
 │   ├── indicators.py      # RSI·ATR·MACD·VWAP·SMA20·거래량 비율 (Decimal)
 │   ├── performance.py     # 신호 성과 평가 (5·15·30·60분 — 장 마감 기준은 없다)
-│   ├── strategy/          # Strategy 프로토콜(1분봉 신호 5종)·ma_cross(엔진 통합 테스트용), weekly(주간 목표 비중 C2·C1·C3)
+│   ├── strategy/          # Strategy 프로토콜(1분봉 신호 5종)·ma_cross(엔진 통합 테스트용), weekly(주간 목표 비중 C2·C1·C3), swing(T2 4시간 EMA 그림자)
 │   ├── rebalance.py       # 주간 리밸런싱 계산 — 주(월요일 거래일)·일봉 확인(판단일 봉·연속성)·칸 안 수량·밴드
 │   ├── risk/              # approval(승인 증표), manager, killswitch, health
 │   ├── execution/gateway.py  # 주문이 브로커로 가는 유일한 경로
@@ -72,6 +72,10 @@ trader/
   주문 ID 의 신호 시각 = 그 주 월요일 09:00 KST → 재시작해도 같은 주에 같은 방향 주문은 한 번. 위험 관리 거부·미체결·시세 없음은 5분 뒤 다시.
   엔진이 꺼져 있었으면 같은 주 안에서 늦게라도 한 번 (판단 기록 `inputs.late`·`delay_minutes`). 그림자는 목표 비중만 기록한다 (`risk_result=SHADOW`).
   28일·200일·σ20/365일·밴드 10%p 는 검증값으로 고정 (설정 아님). 주간 판단 기록에는 신호 성과(5~60분)를 만들지 않는다.
+- **T2 4시간 추세 그림자 (`t2_ema4h`, docs/crypto-t2-shadow-plan.md)**: 4시간봉(UTC 4시간 경계 = KST 01·05·09·13·17·21시)이 끝나면
+  백엔드 `/api/crypto/:market/candles?unit=240` 600봉으로 EMA20 > EMA60 이면 목표 1 을 기록만 한다 (`risk_result=SHADOW`, 주문 없음).
+  **그림자로만** — Settings 가 주문 전략 지정을 거부하고 Engine 도 그림자 아닌 SwingSlot 을 거부한다. 방금 끝난 봉이 아직 없으면 1분 뒤, 봉이 이어지지 않으면 DATA_GAP 후 5분 뒤.
+  재시작하면 `store.decision_exists` 로 같은 봉을 두 번 쓰지 않는다. 켜려면 trader.env `TRADER_STRATEGIES`·`TRADER_SHADOW_STRATEGIES` 에 `t2_ema4h` 를 더한다.
 - **24시간 시장**: 장 시간·진입 마감·장마감 청산이 없다. 밤·주말에도 시세를 받고 손절·목표 규칙 청산이 돈다.
   거래일은 KST 09:00 에 바뀐다 (하루 손실 기준·DAY 주문 만료·VWAP·그림자 보유 초기화). 보유 평가액이 5,000원 미만(먼지)이면 청산을 시도하지 않는다.
 - **그림자 전략은 자기 가상 보유만 본다** (`Engine.shadow_pos`, 거래일마다 초기화, 재시작 시 오늘의 그림자 신호 `inputs.signal_qty` 로 복원).
