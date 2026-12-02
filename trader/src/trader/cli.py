@@ -5,6 +5,7 @@ trader halt --reason "..."     킬스위치 켜기: 신규 주문 차단 + 실�
 trader resume                  킬스위치 끄기
 trader status                  잔고·포지션·미체결·킬스위치 상태 (JSON)
 trader research crypto-collect   KRW-BTC·KRW-ETH 원화 일봉 수집 (data/crypto/, 백엔드 /api/crypto)
+trader research crypto-minutes-collect  KRW-BTC·KRW-ETH 1분봉 수집 (data/crypto/minutes/, 분봉 ML 시험 M-1)
 trader research crypto --commission-buy ... 코인 C1 추세·C2 모멘텀·C3 변동성 타깃 vs 단순 보유 (data/research/crypto-<시각>/)
 
 운영 설정(수수료·한도 등)은 DB 에 있다 — halt/resume/status 는 trader.env 의 DB 접속 정보만으로 동작한다.
@@ -138,6 +139,42 @@ def cmd_research_crypto_collect(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_research_crypto_minutes(args: argparse.Namespace) -> int:
+    """분봉 ML 시험 M-1 — 1분봉 수집 (이어받기·갱신) + 빠진 분 점검."""
+    import json
+    from pathlib import Path
+
+    from trader.marketdata.backend_client import BackendClient, BackendError
+    from trader.research.minutes import collect_minutes, coverage
+
+    base_url = args.base_url or load_env_values().get("backend_base_url") or "https://elfaka.kr"
+    out = Path(args.out)
+    markets = [m.strip() for m in args.markets.split(",") if m.strip()]
+
+    async def go() -> None:
+        c = BackendClient(base_url, timeout_s=30.0)
+        try:
+            for m in markets:
+                r = await collect_minutes(
+                    c.candles_1m, m, out, min_interval=float(args.min_interval), max_pages=args.max_pages
+                )
+                print(f"{m}: {r.pages}페이지, 봉 {r.rows}개 {r.first or ''} ~ {r.last or ''}")
+        finally:
+            await c.close()
+
+    try:
+        asyncio.run(go())
+    except BackendError as e:
+        print(f"수집 실패 (다시 실행하면 이어받는다): {e}")
+        return 1
+    for m in markets:
+        f = out / f"{m}.csv.gz"
+        if f.exists():
+            cov = coverage(f, m)
+            print(json.dumps(cov.__dict__, ensure_ascii=False))
+    return 0
+
+
 def cmd_research_crypto(args: argparse.Namespace) -> int:
     from decimal import Decimal
     from pathlib import Path
@@ -196,6 +233,21 @@ def main(argv: list[str] | None = None) -> int:
         "--base-url", default="", help="백엔드 주소 (기본: .env backend_base_url 또는 https://elfaka.kr)"
     )
     cc.add_argument("--out", default="data/crypto")
+    cm = rs.add_parser(
+        "crypto-minutes-collect",
+        help="KRW-BTC·KRW-ETH 1분봉 수집 (분봉 ML 시험, 백엔드 /api/crypto candles, 이어받기·갱신)",
+    )
+    cm.add_argument(
+        "--base-url", default="", help="백엔드 주소 (기본: .env backend_base_url 또는 https://elfaka.kr)"
+    )
+    cm.add_argument("--markets", default="KRW-BTC,KRW-ETH")
+    cm.add_argument("--out", default="data/crypto/minutes")
+    cm.add_argument(
+        "--min-interval", default="0.34", help="요청 간격 초 (운영 엔진 시세 보호 — 0.34 = 초당 3회 이하)"
+    )
+    cm.add_argument(
+        "--max-pages", type=int, default=None, help="이만큼 받고 멈춘다 (다시 실행하면 이어받는다)"
+    )
     cr = rs.add_parser(
         "crypto", help="코인 C1 추세·C2 시계열 모멘텀·C3 변동성 타깃 vs 단순 보유 (규칙·기준 고정)"
     )
@@ -213,11 +265,11 @@ def main(argv: list[str] | None = None) -> int:
             # 보고서에 cp949 로 못 쓰는 글자(—, − 등)가 있다 — Windows 콘솔·파일로 돌릴 때 출력이 끊기지 않게
             sys.stdout.reconfigure(errors="replace")
         setup_logging("INFO", json_output=False, secrets=[])
-        return (
-            cmd_research_crypto_collect(args)
-            if args.research_cmd == "crypto-collect"
-            else cmd_research_crypto(args)
-        )
+        if args.research_cmd == "crypto-collect":
+            return cmd_research_crypto_collect(args)
+        if args.research_cmd == "crypto-minutes-collect":
+            return cmd_research_crypto_minutes(args)
+        return cmd_research_crypto(args)
 
     env = load_env_values()
     s = BootSettings.model_validate(env)
