@@ -57,11 +57,14 @@ export interface UpbitOrderbook {
   orderbook_units: UpbitOrderbookUnit[];
 }
 
+/** 백엔드가 여는 분봉 단위 — 1분(엔진 지표 미리 채우기·수집), 240분(4시간봉, T2 그림자) */
+export type MinuteUnit = 1 | 240;
+
 export interface UpbitClient {
   /** 최신순. `to` 는 오프셋이 있는 ISO 시각 (그 시각 이전 봉만) */
   getDayCandles(market: string, count: number, to?: string): Promise<UpbitCandle[]>;
-  /** 1분봉, 최신순 */
-  getMinuteCandles(market: string, count: number, to?: string): Promise<UpbitCandle[]>;
+  /** 분봉 (unit 분, 기본 1 — 240 은 4시간봉), 최신순 */
+  getMinuteCandles(market: string, count: number, to?: string, unit?: MinuteUnit): Promise<UpbitCandle[]>;
   /** 최근 체결, 최신순 */
   getTradeTicks(market: string, count: number): Promise<UpbitTradeTick[]>;
   getOrderbook(markets: string[]): Promise<UpbitOrderbook[]>;
@@ -114,7 +117,8 @@ export function createUpbitClient(options: UpbitClientOptions): UpbitClient {
 
   return {
     getDayCandles: (market, count, to) => getArray<UpbitCandle>("/candles/days", page(market, count, to)),
-    getMinuteCandles: (market, count, to) => getArray<UpbitCandle>("/candles/minutes/1", page(market, count, to)),
+    getMinuteCandles: (market, count, to, unit = 1) =>
+      getArray<UpbitCandle>(`/candles/minutes/${unit}`, page(market, count, to)),
     getTradeTicks: (market, count) =>
       getArray<UpbitTradeTick>("/trades/ticks", { market, count: String(count) }, "sequential_id"),
     getOrderbook: (markets) => getArray<UpbitOrderbook>("/orderbook", { markets: markets.join(",") }),

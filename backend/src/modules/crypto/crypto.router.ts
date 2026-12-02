@@ -14,9 +14,9 @@ cryptoRouter.get("/crypto/:market/history", async (req, res) => {
   res.json(await getCryptoHistory(req.params.market, req.query.to));
 });
 
-// 1분봉 한 페이지 (지표 미리 채우기) — 위와 같은 형식
+// 분봉 한 페이지 — 위와 같은 형식. 기본 1분봉(지표 미리 채우기), unit=240 은 4시간봉(T2 그림자)
 cryptoRouter.get("/crypto/:market/candles", async (req, res) => {
-  res.json(await getCryptoMinuteCandles(req.params.market, req.query.to));
+  res.json(await getCryptoMinuteCandles(req.params.market, req.query.to, req.query.unit));
 });
 
 // 최근 체결 50건 (오래된 것부터, 1초 캐시)
