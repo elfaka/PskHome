@@ -127,6 +127,16 @@ class BackendClient:
             raise BackendError("candles 응답 형식 오류")
         return candles, nxt
 
+    async def candles_4h(self, market: str, to: str | None = None) -> tuple[list[dict[str, Any]], str | None]:
+        """4시간봉 한 페이지 (unit=240, 최대 200개, 오래된 것부터 — 마지막은 진행 중인 봉일 수 있다)와 더 과거 페이지의 to."""
+        params = {"unit": "240", **({"to": to} if to else {})}
+        data = await self._get(f"/crypto/{self._market(market)}/candles", params)
+        candles = data.get("candles") if isinstance(data, dict) else None
+        nxt = data.get("nextTo") if isinstance(data, dict) else None
+        if not isinstance(candles, list) or not (nxt is None or isinstance(nxt, str)):
+            raise BackendError("candles 응답 형식 오류")
+        return candles, nxt
+
     @staticmethod
     def _market(market: str) -> str:
         if not _MARKET.match(market):

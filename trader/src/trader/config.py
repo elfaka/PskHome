@@ -24,6 +24,8 @@ from trader.money import RoundingMode
 # 전략 이름 — 1분봉 판단(신호) / 주간 목표 비중 (app.build_strategies 와 같아야 한다)
 MINUTE_STRATEGIES: tuple[str, ...] = ("ma_cross",)
 WEEKLY_STRATEGIES: tuple[str, ...] = ("c2_momentum", "c1_trend", "c3_vol")
+# 4시간봉 목표 비중 (strategy/swing.py) — 그림자로만 (docs/crypto-t2-shadow-plan.md)
+SWING_STRATEGIES: tuple[str, ...] = ("t2_ema4h",)
 
 NonNegDecimal = Annotated[Decimal, Field(ge=0)]
 PosDecimal = Annotated[Decimal, Field(gt=0)]
@@ -156,11 +158,21 @@ class Settings(BaseSettings):
             raise ValueError("csv 재생은 pace=fast 만 지원한다")
         if self.feed == "upbit" and self.pace != "realtime":
             raise ValueError("feed=upbit 은 pace=realtime 이어야 한다")
-        known = set(MINUTE_STRATEGIES) | set(WEEKLY_STRATEGIES)
+        known = set(MINUTE_STRATEGIES) | set(WEEKLY_STRATEGIES) | set(SWING_STRATEGIES)
         if not self.strategies or set(self.strategies) - known:
             raise ValueError(f"strategies 는 {sorted(known)} 중에서 고른다")
         if set(self.shadow_strategies) - set(self.strategies):
             raise ValueError("shadow_strategies 는 strategies 안에 있어야 한다")
+        # 4시간봉 전략은 아직 주문 경로가 없다 — 그림자로만 (주문 전환은 별도 계획·사용자 승인)
+        swing_orders = [
+            s for s in self.strategies if s in SWING_STRATEGIES and s not in self.shadow_strategies
+        ]
+        if swing_orders:
+            raise ValueError(
+                f"{', '.join(swing_orders)} 는 그림자로만 돌릴 수 있다 (shadow_strategies 에 넣는다)"
+            )
+        if set(self.strategies) <= set(SWING_STRATEGIES):
+            raise ValueError("4시간봉 그림자 전략만으로는 돌리지 않는다 (주간·1분봉 전략이 하나 이상 필요)")
         if len(set(self.strategies) - set(self.shadow_strategies)) > 1:
             # 한 계좌를 여러 전략이 주문하면 서로의 포지션을 건드린다
             raise ValueError("주문하는 전략은 하나만 둘 수 있다 (나머지는 shadow_strategies 로)")

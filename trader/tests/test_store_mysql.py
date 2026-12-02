@@ -202,3 +202,16 @@ def test_instance_lock_is_exclusive(mysql_url: str) -> None:
         b.release()
         e1.dispose()
         e2.dispose()
+
+
+def test_decision_exists_by_strategy_symbol_and_bar(store: SqlTradingStore) -> None:
+    """4시간봉 그림자(T2)가 재시작 뒤 같은 봉을 두 번 쓰지 않게 하는 조회."""
+    bar = T0 - timedelta(hours=4)
+    assert store.decision_exists("t2_ema4h", "KRW-BTC", bar) is False
+    store.insert_decision(
+        ts=T0, strategy_id="t2_ema4h", symbol="KRW-BTC", bar_ts=bar, action="HOLD", reason="t", inputs={}
+    )
+    assert store.decision_exists("t2_ema4h", "KRW-BTC", bar) is True
+    assert store.decision_exists("t2_ema4h", "KRW-ETH", bar) is False
+    assert store.decision_exists("c2_momentum", "KRW-BTC", bar) is False
+    assert store.decision_exists("t2_ema4h", "KRW-BTC", bar + timedelta(hours=4)) is False

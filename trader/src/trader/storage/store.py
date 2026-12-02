@@ -95,6 +95,7 @@ class TradingStore(Protocol):
         inputs: dict[str, Any],
         detail: Mapping[str, Any] | None = None,
     ) -> int: ...
+    def decision_exists(self, strategy_id: str, symbol: str, bar_ts: datetime) -> bool: ...
     def update_decision_risk(
         self,
         decision_id: int,
@@ -663,6 +664,19 @@ class SqlTradingStore:
             Bar(r.symbol, r.interval_s, from_db(r.start_ts), r.open, r.high, r.low, r.close, r.volume)
             for r in rows
         ]
+
+    def decision_exists(self, strategy_id: str, symbol: str, bar_ts: datetime) -> bool:
+        """이 (전략, 종목, 봉) 판단 기록이 이미 있나 — 재시작해도 4시간봉 판단을 두 번 쓰지 않게."""
+        d = m.strategy_decisions
+        with self._engine.connect() as c:
+            row = c.execute(
+                select(d.c.id)
+                .where(
+                    and_(d.c.strategy_id == strategy_id, d.c.symbol == symbol, d.c.bar_ts == to_db(bar_ts))
+                )
+                .limit(1)
+            ).first()
+        return row is not None
 
     def shadow_signals_since(
         self, strategy_ids: Sequence[str], since: datetime

@@ -15,7 +15,7 @@ from trader.clock import Clock, SimClock, SystemClock
 from trader.config import BootSettings, Settings
 from trader.control import RuntimeControls, fee_schedule, resolve_settings, risk_limits, static_info
 from trader.domain import Bar
-from trader.engine import Engine, EngineConfig, StrategySlot, WeeklySlot
+from trader.engine import Engine, EngineConfig, StrategySlot, SwingSlot, WeeklySlot
 from trader.marketdata.backend_client import BackendClient, dec, parse_ts
 from trader.marketdata.base import MarketDataFeed
 from trader.marketdata.csv_replay import CsvReplayFeed
@@ -27,6 +27,7 @@ from trader.storage.models import SCHEMA_REVISION
 from trader.storage.store import SqlTradingStore
 from trader.strategy.base import Strategy
 from trader.strategy.ma_cross import MovingAverageCross
+from trader.strategy.swing import SWING
 from trader.strategy.weekly import WEEKLY
 
 log = logging.getLogger(__name__)
@@ -81,6 +82,34 @@ def build_strategies(s: Settings) -> list[StrategySlot]:
 def build_weekly(s: Settings) -> list[WeeklySlot]:
     """주간 목표 비중 전략 (c2_momentum 주문, c1_trend·c3_vol 그림자)."""
     return [WeeklySlot(WEEKLY[n](), shadow=n in s.shadow_strategies) for n in s.strategies if n in WEEKLY]
+
+
+def build_swing(s: Settings) -> list[SwingSlot]:
+    """4시간봉 목표 비중 전략 (t2_ema4h) — 그림자로만 (Settings 가 주문 지정을 거부한다)."""
+    return [SwingSlot(SWING[n]()) for n in s.strategies if n in SWING]
+
+
+async def fetch_4h(client: BackendClient, sym: str, need: int, *, max_pages: int = 5) -> list[Bar]:
+    """백엔드 4시간봉(업비트 unit=240)을 need 개 이상 모일 때까지 과거로 이어 받는다 (오래된 것부터, 진행 중인 봉 포함)."""
+    by_start: dict[datetime, Bar] = {}
+    to: str | None = None
+    for _ in range(max_pages):
+        raw, to = await client.candles_4h(sym, to)
+        for c in raw:
+            b = Bar(
+                sym,
+                4 * 3600,
+                parse_ts(c["time"]),
+                dec(c["open"]),
+                dec(c["high"]),
+                dec(c["low"]),
+                dec(c["close"]),
+                dec(c["volume"]),
+            )
+            by_start[b.start_ts] = b
+        if not to or not raw or len(by_start) >= need + 2:
+            break
+    return [by_start[k] for k in sorted(by_start)]
 
 
 async def fetch_daily(client: BackendClient, sym: str, need: int, *, max_pages: int = 5) -> list[Bar]:
@@ -191,6 +220,14 @@ def build_engine(
         finally:
             await client.close()
 
+    async def four_hour(sym: str, need: int) -> list[Bar]:
+        """T2 그림자 판단용 4시간봉 (업비트 실시세일 때만)."""
+        client = BackendClient(s.backend_base_url, timeout_s=15.0)
+        try:
+            return await fetch_4h(client, sym, need)
+        finally:
+            await client.close()
+
     info = static_info(s)
     info["symbols"] = list(symbols)
     return Engine(
@@ -222,4 +259,6 @@ def build_engine(
         candles=candles if s.feed == "upbit" else None,
         weekly=build_weekly(s),
         daily=daily if s.feed == "upbit" else None,
+        swing=build_swing(s),
+        four_hour=four_hour if s.feed == "upbit" else None,
     )
