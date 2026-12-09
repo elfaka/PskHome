@@ -1,12 +1,7 @@
 {
   "permissions": {
     "allow": [
-      "Bash(./gradlew test:*)",
-      "Read(C:/Users/**/.gradle/**)",
-      "Read(C:/Program Files/Java/**)",
       "Read(C:/Program Files/**)",
-      "Bash(where java:*)",
-      "Bash(java -version)",
       "Bash(npm install:*)",
       "Bash(npm run:*)",
       "Bash(node_modules/.bin/vitest run:*)",
