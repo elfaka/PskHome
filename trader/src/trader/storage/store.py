@@ -33,6 +33,7 @@ from trader.domain import (
     TimeInForce,
 )
 from trader.money import ZERO, q_amount, q_qty
+from trader.performance import RuleLevels
 from trader.storage import models as m
 
 
@@ -82,7 +83,9 @@ class TradingStore(Protocol):
     def list_open_orders(self, account_id: int) -> list[OrderState]: ...
     def record_quotes(self, quotes: Sequence[Quote], received_at: datetime) -> None: ...
     def record_bar(self, bar: Bar) -> None: ...
-    def recent_bars(self, symbol: str, interval_s: int, limit: int) -> list[Bar]: ...
+    def recent_bars(
+        self, symbol: str, interval_s: int, limit: int, before: datetime | None = None
+    ) -> list[Bar]: ...
     def insert_decision(
         self,
         *,
@@ -112,6 +115,16 @@ class TradingStore(Protocol):
         ref_price: Decimal,
         horizons: Sequence[tuple[str, datetime]],
     ) -> None: ...
+    def insert_rule_performance(
+        self,
+        decision_id: int,
+        symbol: str,
+        signal_ts: datetime,
+        ref_price: Decimal,
+        due_ts: datetime,
+        levels: RuleLevels,
+    ) -> None: ...
+    def buy_signals_without_rule(self, since: datetime) -> list[dict[str, Any]]: ...
     def due_performance(self, now: datetime) -> list[dict[str, Any]]: ...
     def complete_performance(self, perf_id: int, values: Mapping[str, Any], now: datetime) -> None: ...
     def bars_between(self, symbol: str, interval_s: int, start: datetime, end: datetime) -> list[Bar]: ...
@@ -520,14 +533,15 @@ class SqlTradingStore:
                 .prefix_with("IGNORE")
             )
 
-    def recent_bars(self, symbol: str, interval_s: int, limit: int) -> list[Bar]:
+    def recent_bars(
+        self, symbol: str, interval_s: int, limit: int, before: datetime | None = None
+    ) -> list[Bar]:
+        """최근 봉 limit 개 (오래된 순). before 가 있으면 start_ts 가 그 전인 봉만."""
+        cond = and_(m.bars.c.symbol == symbol, m.bars.c.interval_s == interval_s)
+        if before is not None:
+            cond = and_(cond, m.bars.c.start_ts < to_db(before))
         with self._engine.connect() as c:
-            rows = c.execute(
-                select(m.bars)
-                .where(and_(m.bars.c.symbol == symbol, m.bars.c.interval_s == interval_s))
-                .order_by(m.bars.c.start_ts.desc())
-                .limit(limit)
-            ).all()
+            rows = c.execute(select(m.bars).where(cond).order_by(m.bars.c.start_ts.desc()).limit(limit)).all()
         return [
             Bar(
                 symbol=r.symbol,
@@ -623,6 +637,64 @@ class SqlTradingStore:
                     for h, due in horizons
                 ],
             )
+
+    def insert_rule_performance(
+        self,
+        decision_id: int,
+        symbol: str,
+        signal_ts: datetime,
+        ref_price: Decimal,
+        due_ts: datetime,
+        levels: RuleLevels,
+    ) -> None:
+        with self._engine.begin() as c:
+            c.execute(
+                insert(m.signal_performance).values(
+                    decision_id=decision_id,
+                    symbol=symbol,
+                    horizon="rule",
+                    direction=1,
+                    signal_ts=to_db(signal_ts),
+                    ref_price=ref_price,
+                    due_ts=to_db(due_ts),
+                    status="PENDING",
+                    stop_price=levels.stop,
+                    take_price=levels.take,
+                    cost_buy_rate=levels.cost_buy,
+                    cost_sell_rate=levels.cost_sell,
+                    slippage_rate=levels.slippage,
+                )
+            )
+
+    def buy_signals_without_rule(self, since: datetime) -> list[dict[str, Any]]:
+        """since 이후 매수 신호 중 "규칙대로" 평가 행이 없는 것 (5분 행의 신호 시각·기준가)."""
+        sp, sd = m.signal_performance, m.strategy_decisions
+        rule = sp.alias("r")
+        with self._engine.connect() as c:
+            rows = c.execute(
+                select(sp.c.decision_id, sp.c.symbol, sp.c.signal_ts, sp.c.ref_price)
+                .join(sd, sd.c.id == sp.c.decision_id)
+                .where(
+                    and_(
+                        sd.c.action == "BUY",
+                        sp.c.horizon == "5m",
+                        sp.c.signal_ts >= to_db(since),
+                        ~select(rule.c.id)
+                        .where(and_(rule.c.decision_id == sp.c.decision_id, rule.c.horizon == "rule"))
+                        .exists(),
+                    )
+                )
+                .order_by(sp.c.signal_ts)
+            ).all()
+        return [
+            {
+                "decision_id": r.decision_id,
+                "symbol": r.symbol,
+                "signal_ts": from_db(r.signal_ts),
+                "ref_price": r.ref_price,
+            }
+            for r in rows
+        ]
 
     def due_performance(self, now: datetime) -> list[dict[str, Any]]:
         sp = m.signal_performance

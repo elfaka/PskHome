@@ -145,6 +145,23 @@ async def test_full_day_paper_run_is_consistent(mysql_url: str, db_engine: Engin
     assert missing_levels == 0
     # 신호 성과가 쌓이고, 만기가 지난 것은 평가된다
     assert scalar(db_engine, "SELECT COUNT(*) FROM signal_performance WHERE status = 'DONE'") > 0
+    # 매수 신호마다 "규칙대로 거래했다면" 행 (ATR 손절 < 신호 종가 < 목표, 비용 비율이 남는다)
+    rules = scalar(db_engine, "SELECT COUNT(*) FROM signal_performance WHERE horizon = 'rule'")
+    assert rules > 0
+    assert (
+        scalar(
+            db_engine,
+            "SELECT COUNT(*) FROM signal_performance p JOIN strategy_decisions d ON d.id = p.decision_id "
+            "WHERE p.horizon = 'rule' AND (d.action <> 'BUY' OR NOT (p.stop_price < p.ref_price "
+            "AND p.ref_price < p.take_price) OR p.cost_buy_rate IS NULL OR p.slippage_rate IS NULL)",
+        )
+        == 0
+    )
+    # 이 기능 전 신호도 기동 때 채운다 (지우고 다시 채우기)
+    with db_engine.begin() as c:
+        c.execute(text("DELETE FROM signal_performance WHERE horizon = 'rule'"))
+    eng._backfill_rule_performance(days=3650)
+    assert scalar(db_engine, "SELECT COUNT(*) FROM signal_performance WHERE horizon = 'rule'") > 0
     # 전략 판단 + 규칙 청산(손절·목표가·장 마감) 판단
     assert scalar(db_engine, "SELECT COUNT(*) FROM strategy_decisions") == st["decisions"] + st["exits"]
     # 모든 주문은 승인된 판단과 연결된다

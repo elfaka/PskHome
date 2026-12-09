@@ -1,13 +1,14 @@
 """신호 성과 평가 — 신호 이후 실제 가격 흐름을 기록해 신호가 쓸모 있었는지 사후에 본다.
 
-horizon: 5분·15분·30분 뒤, 그리고 그날 장 마감(session_close).
+horizon: 5분·15분·30분 뒤, 그리고 그날 장 마감(session_close). 매수 신호는 "rule"(규칙대로 거래했다면, 아래)도.
 direction: BUY=+1 (오르면 좋음), SELL/EXIT=-1 (내리면 좋음 — 판 뒤에 떨어졌으면 잘 판 것).
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime, time, timedelta
-from decimal import Decimal
+from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from typing import Any
 
 from trader.clock import KST, to_kst
@@ -56,4 +57,90 @@ def evaluate(ref: Decimal, direction: int, bars: list[Bar]) -> dict[str, Any]:
         "return_pct": ret,
         "mfe_pct": mfe,
         "mae_pct": mae,
+    }
+
+
+# ── 규칙대로 거래했다면 (horizon = "rule") ───────────────────────────────────
+#
+# 매수 신호마다 위험 관리와 같은 규칙으로 샀다고 보고 따라간다 (측정만, 주문과 무관):
+# - 진입: 신호 다음 봉 시가 + 슬리피지 (가상 체결처럼 불리하게)
+# - 손절 = 신호 종가 − ATR × 손절 배수 (올림), 목표 = 신호 종가 + ATR × 목표 배수 (내림) — 위험 관리와 같은 계산
+# - 이후 봉에서 먼저 닿는 쪽으로 판다 (− 슬리피지). 한 봉에서 둘 다 닿으면 손절, 시가가 이미 넘었으면 그 시가
+# - 둘 다 닿지 않으면 만기(장마감 청산 시각, 없으면 장 마감) 직전 봉 종가에 판다
+# - 수익률은 수수료·세금·슬리피지를 뺀 순수익. 전략의 매도 신호는 반영하지 않는다
+RULE = "rule"
+
+
+@dataclass(frozen=True, slots=True)
+class RuleLevels:
+    """신호 시점에 정한 손절·목표가와 비용 비율 (평가 때 그대로 쓴다)."""
+
+    stop: Decimal
+    take: Decimal
+    cost_buy: Decimal  # 매수 수수료율
+    cost_sell: Decimal  # 매도 수수료율 + 거래세율
+    slippage: Decimal  # 편도 슬리피지 비율
+
+
+def rule_due(signal_ts: datetime, eod_exit: time | None, session_close: time) -> datetime | None:
+    """규칙 평가 만기 — 그날 장마감 청산 시각(없으면 장 마감). 신호가 그 뒤면 None."""
+    due = datetime.combine(to_kst(signal_ts).date(), eod_exit or session_close, KST)
+    return due if due > signal_ts else None
+
+
+def rule_levels(
+    ref: Decimal, atr: Decimal, stop_mult: Decimal, take_mult: Decimal, price_decimals: int = 0
+) -> tuple[Decimal, Decimal] | None:
+    """위험 관리(`RiskManager`)와 같은 손절·목표가. 계산할 수 없으면 None."""
+    if atr <= 0 or ref <= 0:
+        return None
+    exp = Decimal(1).scaleb(-price_decimals)
+    stop = (ref - atr * stop_mult).quantize(exp, rounding=ROUND_CEILING)
+    take = (ref + atr * take_mult).quantize(exp, rounding=ROUND_FLOOR)
+    if stop <= 0 or take <= ref:
+        return None
+    return stop, take
+
+
+def evaluate_rule(
+    stop: Decimal,
+    take: Decimal,
+    buy_cost: Decimal,
+    sell_cost: Decimal,
+    slip: Decimal,
+    bars: list[Bar],
+) -> dict[str, Any]:
+    """bars: 신호 다음 봉 ~ 만기 이전 봉 (오래된 순). buy_cost·sell_cost 는 수수료(+세금) 비율, slip 은 편도 슬리피지 비율."""
+    if not bars:
+        return {"status": "NO_DATA"}
+    entry = bars[0].open * (1 + slip)
+    raw_exit = bars[-1].close
+    hi, lo = bars[0].open, bars[0].open
+    for i, b in enumerate(bars):
+        if i > 0 and b.open <= stop:
+            raw_exit = b.open  # 시가가 이미 손절가 아래
+            lo = min(lo, b.open)
+            break
+        if i > 0 and b.open >= take:
+            raw_exit = b.open
+            hi = max(hi, b.open)
+            break
+        hi, lo = max(hi, b.high), min(lo, b.low)
+        if b.low <= stop:
+            raw_exit = stop  # 한 봉에서 둘 다 닿아도 손절 (보수적)
+            break
+        if b.high >= take:
+            raw_exit = take
+            break
+    exit_price = raw_exit * (1 - slip)
+    paid = entry * (1 + buy_cost)
+    got = exit_price * (1 - sell_cost)
+    return {
+        "status": "DONE",
+        "close_price": exit_price.quantize(Decimal("0.0001")),
+        "max_price": hi,
+        "min_price": lo,
+        "return_pct": (got / paid - 1).quantize(PCT),
+        "mfe_pct": (hi / entry - 1).quantize(PCT),
+        "mae_pct": (lo / entry - 1).quantize(PCT),
     }

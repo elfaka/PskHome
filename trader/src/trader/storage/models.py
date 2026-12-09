@@ -34,7 +34,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.mysql import DATETIME
 
 # 엔진이 기대하는 마이그레이션 버전. 새 마이그레이션을 추가하면 함께 올린다 (테스트가 head 와 비교한다)
-SCHEMA_REVISION = "0002"
+SCHEMA_REVISION = "0003"
 
 metadata = MetaData(
     naming_convention={
@@ -232,6 +232,12 @@ signal_performance = Table(
     Column("mfe_pct", Numeric(12, 6), nullable=True),
     Column("mae_pct", Numeric(12, 6), nullable=True),
     Column("evaluated_at", Ts(), nullable=True),
+    # horizon = "rule"(규칙대로 거래했다면) 행만: 신호 시점의 손절·목표가와 비용 비율 (수수료+세금, 슬리피지는 따로)
+    Column("stop_price", Amount(), nullable=True),
+    Column("take_price", Amount(), nullable=True),
+    Column("cost_buy_rate", Numeric(12, 8), nullable=True),
+    Column("cost_sell_rate", Numeric(12, 8), nullable=True),
+    Column("slippage_rate", Numeric(12, 8), nullable=True),
     UniqueConstraint("decision_id", "horizon"),
     Index(None, "status", "due_ts"),
 )

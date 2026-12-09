@@ -43,7 +43,16 @@ from trader.logging_setup import log_fields
 from trader.marketdata.bars import BarAggregator, BarUpdate, bucket_start
 from trader.marketdata.context import ContextProvider, NullContextProvider
 from trader.money import ZERO
-from trader.performance import direction_of, evaluate, horizons_for
+from trader.performance import (
+    RULE,
+    RuleLevels,
+    direction_of,
+    evaluate,
+    evaluate_rule,
+    horizons_for,
+    rule_due,
+    rule_levels,
+)
 from trader.recovery import RecoveryReport, recover
 from trader.risk.health import TradingHealth
 from trader.risk.killswitch import KillSwitch
@@ -195,6 +204,7 @@ class Engine:
         self._load_positions()
         self._restore_shadow_positions()
         self._warm_up()
+        self._backfill_rule_performance()
         await self._refresh_universe()
         exec_task = asyncio.create_task(self._execution_loop(), name="executions")
         watch_task = asyncio.create_task(self._watch_loop(), name="watchdog")
@@ -498,6 +508,8 @@ class Engine:
                     close,
                     horizons_for(bar_end, self.cfg.session_close),
                 )
+                if d.action == "BUY":
+                    self._insert_rule_performance(did, sym, bar_end, close, self._atr(sym))
         except Exception as e:
             # 판단 기록이 없으면 주문하지 않는다
             self._db_failed("insert_decision", e)
@@ -683,11 +695,80 @@ class Engine:
                 bars = self.store.bars_between(
                     row["symbol"], self.cfg.bar_interval_s, row["signal_ts"], row["due_ts"]
                 )
-                self.store.complete_performance(
-                    row["id"], evaluate(row["ref_price"], int(row["direction"]), bars), self.clock.now()
-                )
+                if row["horizon"] == RULE:
+                    result = evaluate_rule(
+                        row["stop_price"],
+                        row["take_price"],
+                        row["cost_buy_rate"],
+                        row["cost_sell_rate"],
+                        row["slippage_rate"],
+                        bars,
+                    )
+                else:
+                    result = evaluate(row["ref_price"], int(row["direction"]), bars)
+                self.store.complete_performance(row["id"], result, self.clock.now())
         except Exception as e:
             self._db_failed("performance", e)
+
+    # ── 규칙대로 거래했다면 (측정만) ─────────────────────────────────────
+
+    def _atr(self, sym: str) -> Decimal | None:
+        last = self.indicators[sym].last if sym in self.indicators else None
+        return last.atr14 if last is not None else None
+
+    def _rule_levels(self, ref: Decimal, atr: Decimal | None) -> RuleLevels | None:
+        if atr is None:
+            return None
+        lim = self.risk.limits
+        lv = rule_levels(ref, atr, lim.atr_stop_mult, lim.atr_take_mult, lim.price_decimals)
+        if lv is None:
+            return None
+        return RuleLevels(
+            stop=lv[0],
+            take=lv[1],
+            cost_buy=lim.commission_rate_buy,
+            cost_sell=lim.commission_rate_sell + lim.sell_tax_rate,
+            slippage=lim.slippage_bps / Decimal(10000),
+        )
+
+    def _insert_rule_performance(
+        self, did: int, sym: str, signal_ts: datetime, ref: Decimal, atr: Decimal | None
+    ) -> None:
+        """매수 신호를 위험 관리 규칙(ATR 손절·목표, 장마감 청산)대로 거래했다면의 평가 행. ATR 이 없으면 만들지 않는다."""
+        levels = self._rule_levels(ref, atr)
+        due = rule_due(signal_ts, self.cfg.eod_exit, self.cfg.session_close)
+        if levels is None or due is None:
+            return
+        self.store.insert_rule_performance(did, sym, signal_ts, ref, due, levels)
+
+    def _backfill_rule_performance(self, days: int = 30) -> None:
+        """최근 매수 신호 중 "규칙대로" 행이 없는 것을 채운다 (이 기능 전 신호). ATR 은 신호 전 DB 1분봉으로, 비용·배수는 지금 설정.
+
+        측정용이라 실패해도 엔진은 계속 돈다.
+        """
+        try:
+            rows = self.store.buy_signals_without_rule(self.clock.now() - timedelta(days=days))
+            added = 0
+            for r in rows:
+                book = IndicatorBook()
+                for b in self.store.recent_bars(
+                    r["symbol"], self.cfg.bar_interval_s, 60, before=r["signal_ts"]
+                ):
+                    book.add(b)
+                atr = book.last.atr14 if book.last is not None else None
+                levels = self._rule_levels(r["ref_price"], atr)
+                due = rule_due(r["signal_ts"], self.cfg.eod_exit, self.cfg.session_close)
+                if levels is not None and due is not None:
+                    self.store.insert_rule_performance(
+                        r["decision_id"], r["symbol"], r["signal_ts"], r["ref_price"], due, levels
+                    )
+                    added += 1
+            if rows:
+                log.warning(
+                    "rule performance backfilled", extra=log_fields(added=added, candidates=len(rows))
+                )
+        except Exception as e:
+            log.warning("rule performance backfill failed", extra=log_fields(err=str(e)[:200]))
 
     # ── 체결 ─────────────────────────────────────────────────────────────
 
