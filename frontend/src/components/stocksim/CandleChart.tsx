@@ -17,6 +17,7 @@ import {
 import { useEffect, useRef } from "react";
 
 import type { ChartData, Timeframe } from "@/api/stockSim";
+import { toKstChartTime } from "@/lib/chartTime";
 import { kstDate } from "@/lib/stocksim/candles";
 import { formatNumber } from "@/lib/stocksim/format";
 
@@ -43,7 +44,6 @@ export type ChartToggles = {
 export type HoverBar = { index: number };
 
 const INTRADAY: Timeframe[] = ["1m", "5m", "15m"];
-const KST_OFFSET_S = 9 * 3600;
 /** 봉 단위별로 처음 보여줄 봉 수 */
 const INITIAL_BARS: Record<Timeframe, number> = { "1m": 240, "5m": 160, "15m": 120, "1d": 120, "1w": 104, "1M": 60 };
 
@@ -52,9 +52,7 @@ const INITIAL_BARS: Record<Timeframe, number> = { "1m": 240, "5m": 160, "15m": 1
  * 일봉 이상은 KST 날짜의 자정으로 맞춰 날짜가 하루 밀리지 않게 한다.
  */
 export function toChartTime(iso: string, timeframe: Timeframe): UTCTimestamp {
-  if (INTRADAY.includes(timeframe)) {
-    return (Math.floor(Date.parse(iso) / 1000) + KST_OFFSET_S) as UTCTimestamp;
-  }
+  if (INTRADAY.includes(timeframe)) return toKstChartTime(iso);
   return (Date.parse(`${kstDate(iso)}T00:00:00Z`) / 1000) as UTCTimestamp;
 }
 

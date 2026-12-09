@@ -331,9 +331,6 @@ export const handlers = [
     ])
   ),
   http.get("/api/trader/fills", () => HttpResponse.json([])),
-  http.get("/api/trader/risk-events", () =>
-    HttpResponse.json([{ id: 1, ts: "2026-11-26T00:00:01.000Z", kind: "RECOVERED", symbol: null, clientOrderId: null, detail: { cash: "10000000" } }])
-  ),
 
   http.get("/api/posts", () => HttpResponse.json(mockPage)),
 

@@ -70,6 +70,8 @@ src/app/
   로그인 양식 / 내용 중 무엇을 그릴지만 정한다. 데이터 API 를 붙일 때도 백엔드에서 막혀 있어야 한다.
 - 검색 차단은 `layout.tsx` 의 `robots` 메타 + `next.config.ts` 의 `X-Robots-Tag` 헤더 두 겹이다.
 - Google 로그인(`/api/auth/me`)과 별개다. 로그인하면 `TraderDashboard` 를 보여준다. 2단계 인증이 켜져 있으면(`totpRequired`) 로그인에 인증 코드 칸이 나온다.
+  `TraderDashboard` 는 `TraderGate` 가 `next/dynamic`(ssr: false)으로 불러온다 — 패널·그래프·설정 코드는 로그인한 뒤에만 받는다.
+  `TraderGate` 에 대시보드 부품을 정적으로 import 하지 않는다 (로그인 화면 번들에 다시 들어간다). 테스트는 `findBy…` 로 기다린다.
 - 화면 구성(`components/trader/`): `StatusBar`(실행/중지·모의·시세·DB·갱신·긴급 정지/재개) → 알림 줄 → 탭(개요·전략·보유·주문·판단·성과·활동 로그·설정, 주소 `#해시`).
   lg 이상은 왼쪽 메뉴, 좁으면 위쪽 탭. 공용 조각은 `ui.tsx`(Section·DataTable·Kpi·StatusDot·Gauge·Switch·Modal).
   모달은 `createPortal` 로 body 에 띄운다 — 상단 바처럼 `backdrop-filter` 가 있는 조상 안에서는 fixed 가 잘린다.
@@ -125,7 +127,7 @@ src/
 │   ├── stocksim/    (StockSimulator 레이아웃, CandleChart/ChartPanel, OrderbookPanel, OrderPanel, AnalysisPanel ...)
 │   └── wedding/     (WeddingInvitation, introMachine, scene/* 첫 화면, sections/*, ui/*)
 ├── data/         # 화면이 공유하는 정적 데이터 (projects.ts, profile.ts, wedding.ts)
-├── lib/          # 공용 유틸 (errorMessage, cn 등) — lib/wedding/ 은 청첩장 전용 순수 로직
+├── lib/          # 공용 유틸 (errorMessage, cn, chartTime 등) — lib/wedding/ 은 청첩장 전용 순수 로직
 └── test/         # Vitest 셋업 + MSW 목
 ```
 
@@ -160,6 +162,7 @@ src/
   상단 바(고정)의 탭으로 화면을 나눈다: 매매 · 투자 지표 · 투자자 동향 · 시장. 탭은 주소 `?tab=` 에 남는다
   (`lib/stocksim/useTab.ts`, `history.pushState` 의 state 는 null 로 넘겨야 Next 라우터와 주소가 맞는다).
   종목 선택 줄(시세·검색·관심 칩)은 종목 탭(매매·투자 지표·투자자 동향)에서만 보인다.
+  기본 탭(매매)이 아닌 탭의 화면(투자 지표·재무·오늘 수급·투자자 동향·순위·시장)은 `StockSimulator.tsx` 에서 `next/dynamic` 으로 그 탭을 열 때 받는다.
   매매 탭은 lg 이상 2열(시세 요약·차트·매매 신호 │ 호가·체결), 좁으면 "차트·신호 / 호가·체결" 하위 탭.
 - **모의투자(주문·계좌)는 주석으로 보존 중이다.** 이 화면은 종목 정보를 한눈에 판단하는 페이지로 바뀌었다.
   주문 패널, 계좌 탭, 상단 계좌 요약, 포트폴리오 폴링, 관심 줄 보유 칩, 호가 클릭 → 주문은 `StockSimulator.tsx` 의 `모의투자 —` 주석에 있다.
@@ -176,7 +179,8 @@ src/
 - 시장 탭의 VIX 는 Cboe 일별 기록만 있어 `ChartPanel dailyOnly` 로 일·주·월봉만 보여주고, 거래량이 0 인 차트는 거래량 버튼·패널을 뺀다.
 - 국내 증권 관례대로 **상승 빨강(`danger`) / 하락 파랑(`info`)** 이다. `lib/stocksim/format.ts` 의 `TONE_TEXT` 를 쓴다.
 - 차트(`CandleChart`)는 canvas 라 클래스를 못 쓴다 — CSS 토큰 값을 읽어 색을 정하고, 테마가 바뀌면 다시 그린다.
-  시간은 KST 로 보이도록 9시간을 더해 넘긴다 (lightweight-charts 는 UTC 로 표시).
+  시간은 KST 로 보이도록 9시간을 더해 넘긴다 (lightweight-charts 는 UTC 로 표시). 분봉 변환은 `lib/chartTime.ts` 의 `toKstChartTime` 하나를
+  `/stocksim`(`CandleChart`)·`/trader`(`TraderCandleChart`) 가 같이 쓴다. 일봉 이상은 `CandleChart` 의 `toChartTime` 이 KST 날짜 자정으로 맞춘다.
   jsdom 에는 canvas 가 없으므로 테스트에서는 `vi.mock("./CandleChart")` 로 바꾼다.
 - 시세는 REST 폴링이다 (`lib/stocksim/usePolling.ts`, 탭이 보일 때만). 관심종목은 localStorage (`lib/stocksim/watchlist.ts`).
 - `cn` 은 클래스 충돌을 병합하지 않는다. 색이 바뀌는 텍스트는 기본 색(`text-fg`)을 빼고 넣어야 한다.
@@ -270,9 +274,9 @@ export async function fetchData(id: number) {
 **기존 API 파일:**
 - `src/api/pspost.ts` — PS 게시글 CRUD (`listPosts`, `getPost`, `createPost`, `updatePost`, `deletePost`)
 - `src/api/jsonPrettierApi.ts` — JSON 포맷 (`formatJson`)
-- `src/api/stockSim.ts` — 주식 모의투자 (검색·시세·차트·호가·체결·개요·분석·수급·시장 지수·공포탐욕·포트폴리오·주문)
+- `src/api/stockSim.ts` — 주식 모의투자 (검색·시세(`getQuotesWithChange` — 현재가+전일 대비 하나만 쓴다)·차트·호가·체결·개요·분석·수급·시장 지수·공포탐욕·포트폴리오·주문)
 - `src/api/trader.ts` — 자동매매 본인 로그인 (`getTraderMe`, `traderLogin`, `traderStepUp`, `traderLogout`),
-  대시보드 조회 (`getTraderSummary`, `getTraderStatus`, `getTraderEquity`, `getTraderStrategies`, `getTraderActivity`, `getTraderDecisions`, `getTraderPerformance`, `getTraderOrders`, `getTraderFills`, `getTraderRiskEvents`),
+  대시보드 조회 (`getTraderSummary`, `getTraderStatus`, `getTraderEquity`, `getTraderStrategies`, `getTraderActivity`, `getTraderDecisions`, `getTraderPerformance`, `getTraderOrders`, `getTraderFills`),
   그래프·지표 (`getTraderChart`, `getTraderScores`, `getTraderStats`),
   조작 (`traderHalt`, `traderResume`, `traderSetStrategy`, `traderUpdateSettings`)
 

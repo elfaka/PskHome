@@ -4,7 +4,6 @@
   Bouquet 의 SVG(viewBox 0 0 100 150)도 같은 단위라 꽃과 HTML 요소가 정확히 맞물린다.
 */
 
-export const STAGE_W = 100;
 export const STAGE_H = 150;
 
 /** 봉투 가로세로비 */

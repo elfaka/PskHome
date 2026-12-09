@@ -1,5 +1,6 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import { useMemo, useState, type ReactNode } from "react";
 
 import {
@@ -13,7 +14,7 @@ import {
 } from "@/api/stockSim";
 // 모의투자 — import Alert from "@/components/ui/Alert";
 import Container from "@/components/ui/Container";
-// 모의투자 — import Skeleton from "@/components/ui/Skeleton";
+import Skeleton from "@/components/ui/Skeleton";
 import { cn } from "@/lib/cn";
 // 모의투자 — import { errorMessage } from "@/lib/errorMessage";
 import { usePolling } from "@/lib/stocksim/usePolling";
@@ -22,12 +23,7 @@ import { DEFAULT_WATCHLIST, useWatchlist } from "@/lib/stocksim/watchlist";
 
 import AnalysisPanel from "./AnalysisPanel";
 import ChartPanel from "./ChartPanel";
-import FinancialsPanel from "./FinancialsPanel";
 import { GlossaryList } from "./Glossary";
-import InvestorFlowPanel from "./InvestorFlowPanel";
-import InvestorRankingPanel from "./InvestorRankingPanel";
-import TodayFlowCard from "./TodayFlowCard";
-import MarketPanel from "./MarketPanel";
 import MarketStrip from "./MarketStrip";
 import OrderbookPanel from "./OrderbookPanel";
 // 모의투자 — import OrderPanel from "./OrderPanel";
@@ -35,8 +31,16 @@ import OrderbookPanel from "./OrderbookPanel";
 import StockHeader, { StockStats } from "./StockHeader";
 import StockSearch from "./StockSearch";
 import TradesPanel from "./TradesPanel";
-import ValuationPanel from "./ValuationPanel";
 import WatchRail from "./WatchRail";
+
+// 기본 탭(매매)이 아닌 탭의 화면은 그 탭을 열 때 받는다. 한 번에 한 탭만 그리기 때문이다.
+const panelLoading = () => <Skeleton className="m-3 h-40" />;
+const ValuationPanel = dynamic(() => import("./ValuationPanel"), { loading: panelLoading });
+const FinancialsPanel = dynamic(() => import("./FinancialsPanel"), { loading: panelLoading });
+const TodayFlowCard = dynamic(() => import("./TodayFlowCard"), { loading: panelLoading });
+const InvestorFlowPanel = dynamic(() => import("./InvestorFlowPanel"), { loading: panelLoading });
+const InvestorRankingPanel = dynamic(() => import("./InvestorRankingPanel"), { loading: panelLoading });
+const MarketPanel = dynamic(() => import("./MarketPanel"), { loading: panelLoading });
 
 /*
  * ─── 모의투자(가상 매매) 보존 안내 ───────────────────────────────────────────

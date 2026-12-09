@@ -1,5 +1,6 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import { useEffect, useState } from "react";
 
 import { getTraderMe, traderLogin, traderLogout, type TraderMe } from "@/api/trader";
@@ -10,7 +11,18 @@ import { cardClass } from "@/components/ui/Card";
 import { Field, Input } from "@/components/ui/Field";
 import { errorMessage } from "@/lib/errorMessage";
 
-import TraderDashboard from "./TraderDashboard";
+// 대시보드(패널·그래프·설정)는 로그인한 뒤에만 받는다 — 로그인 화면 번들에 넣지 않는다.
+// 로그인 뒤 브라우저에서만 쓰므로 서버 렌더도 하지 않는다.
+const TraderDashboard = dynamic(() => import("./TraderDashboard"), {
+  ssr: false,
+  loading: () => (
+    <Shell>
+      <p className="text-center text-sm text-fg-muted" aria-live="polite">
+        불러오는 중…
+      </p>
+    </Shell>
+  ),
+});
 
 /**
  * /trader 진입 게이트.

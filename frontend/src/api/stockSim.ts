@@ -404,13 +404,6 @@ export async function searchStocks(q: string) {
   return data;
 }
 
-export async function getQuotes(symbols: string[]) {
-  const { data } = await api.get<Quote[]>("/api/stocksim/quotes", {
-    params: { symbols: symbols.join(",") },
-  });
-  return data;
-}
-
 /** 관심종목용 — 현재가 + 전일 대비 */
 export async function getQuotesWithChange(symbols: string[]) {
   const { data } = await api.get<QuoteWithChange[]>("/api/stocksim/quotes", {

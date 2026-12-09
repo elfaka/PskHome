@@ -143,15 +143,6 @@ export interface TraderPerformanceRow {
   pending: number;
 }
 
-export interface TraderRiskEvent {
-  id: number;
-  ts: string | null;
-  kind: string;
-  symbol: string | null;
-  clientOrderId: string | null;
-  detail: unknown;
-}
-
 export async function getTraderSummary(): Promise<TraderSummary> {
   return (await api.get<TraderSummary>("/api/trader/summary")).data;
 }
@@ -177,10 +168,6 @@ export async function getTraderDecisions(
 
 export async function getTraderPerformance(): Promise<TraderPerformanceRow[]> {
   return (await api.get<TraderPerformanceRow[]>("/api/trader/performance")).data;
-}
-
-export async function getTraderRiskEvents(limit = 20): Promise<TraderRiskEvent[]> {
-  return (await api.get<TraderRiskEvent[]>("/api/trader/risk-events", { params: { limit } })).data;
 }
 
 // ── 상태 · 전략 · 추이 · 활동 ────────────────────────────────────────────────

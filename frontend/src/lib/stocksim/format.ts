@@ -39,13 +39,6 @@ export const TONE_TEXT: Record<ChangeTone, string> = {
   flat: "text-fg-muted",
 };
 
-/** 잔량 막대·점수 막대 배경 */
-export const TONE_BG: Record<ChangeTone, string> = {
-  up: "bg-danger",
-  down: "bg-info",
-  flat: "bg-fg-subtle",
-};
-
 /** 70000 → "70,000" (호가·체결처럼 단위 없이 촘촘히 보여줄 때) */
 export function formatNumber(value: number, digits = 0): string {
   return value.toLocaleString("ko-KR", { minimumFractionDigits: digits, maximumFractionDigits: digits });

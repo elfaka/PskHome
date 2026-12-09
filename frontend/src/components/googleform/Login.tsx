@@ -20,7 +20,7 @@ import { useGoogleFormAuth } from "./GoogleFormShell";
  *
  * 2) 로그인 버튼 클릭
  *    → /api/oauth2/authorization/google 로 이동
- *    → Spring Security OAuth2 로그인 플로우 시작
+ *    → 백엔드(Express + Passport, passport-google-oauth20) Google OAuth2 로그인 플로우 시작
  *    → 로그인 성공 후 백엔드에서 설정된 redirect URL로 이동
  *
  * [주의]

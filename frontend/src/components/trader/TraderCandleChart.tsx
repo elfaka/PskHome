@@ -15,11 +15,11 @@ import {
   type ISeriesMarkersPluginApi,
   type SeriesMarker,
   type Time,
-  type UTCTimestamp,
 } from "lightweight-charts";
 import { useEffect, useRef } from "react";
 
 import type { TraderChart } from "@/api/trader";
+import { toKstChartTime as chartTime } from "@/lib/chartTime";
 import { formatNumber } from "@/lib/stocksim/format";
 
 /**
@@ -30,12 +30,6 @@ import { formatNumber } from "@/lib/stocksim/format";
  * - lightweight-charts 는 UTC 로 표시하므로 9시간을 더해 KST 로 보이게 한다
  * - 가격을 number 로 바꾸는 것은 픽셀 좌표용이다 (표시 숫자는 범례가 Decimal 문자열 그대로 보여준다)
  */
-
-const KST_OFFSET_S = 9 * 3600;
-
-export function chartTime(iso: string): UTCTimestamp {
-  return (Math.floor(Date.parse(iso) / 1000) + KST_OFFSET_S) as UTCTimestamp;
-}
 
 function token(name: string, fallback: string): string {
   const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();

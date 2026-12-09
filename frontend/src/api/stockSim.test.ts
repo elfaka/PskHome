@@ -12,7 +12,6 @@ import {
   getPortfolio,
   getQuotesWithChange,
   getTrades,
-  getQuotes,
   placeOrder,
   resetPortfolio,
   searchStocks,
@@ -22,19 +21,6 @@ describe("stockSim API functions", () => {
   it("searchStocks passes the query and returns matches", async () => {
     const result = await searchStocks("삼성");
     expect(result).toEqual([expect.objectContaining({ symbol: "005930", market: "KOSPI" })]);
-  });
-
-  it("getQuotes joins symbols with commas", async () => {
-    let seen: string | null = null;
-    server.use(
-      http.get("/api/stocksim/quotes", ({ request }) => {
-        seen = new URL(request.url).searchParams.get("symbols");
-        return HttpResponse.json([]);
-      })
-    );
-
-    await getQuotes(["005930", "000660"]);
-    expect(seen).toBe("005930,000660");
   });
 
   it("getChart passes the timeframe and returns aligned indicators", async () => {
@@ -54,16 +40,20 @@ describe("stockSim API functions", () => {
     expect(chart.indicators.ma20).toHaveLength(chart.candles.length);
   });
 
-  it("getQuotesWithChange asks for the change", async () => {
+  it("getQuotesWithChange joins symbols with commas and asks for the change", async () => {
+    let seen: string | null = null;
     let change: string | null = null;
     server.use(
       http.get("/api/stocksim/quotes", ({ request }) => {
-        change = new URL(request.url).searchParams.get("change");
+        const params = new URL(request.url).searchParams;
+        seen = params.get("symbols");
+        change = params.get("change");
         return HttpResponse.json([]);
       })
     );
 
-    await getQuotesWithChange(["005930"]);
+    await getQuotesWithChange(["005930", "000660"]);
+    expect(seen).toBe("005930,000660");
     expect(change).toBe("1");
   });
 
