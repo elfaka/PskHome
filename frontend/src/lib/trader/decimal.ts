@@ -55,20 +55,6 @@ export function formatDec(value: string | null | undefined, digits = 0, signed =
   return sign + body;
 }
 
-/**
- * 코인 수량 — 소수 8자리까지 보이고 끝의 0 은 뺀다 ("0.00120000" → "0.0012", "1234.5" → "1,234.5").
- * 반올림하지 않는다 (8자리 넘는 자리는 버림 — 엔진도 8자리로 내림한다). "주" 같은 단위는 붙이지 않는다.
- */
-export function formatQty(value: string | null | undefined): string {
-  if (value == null) return "—";
-  const m = DEC.exec(value.trim());
-  if (!m) return value;
-  const frac = (m[3] ?? "").slice(0, 8).replace(/0+$/, "");
-  const body = group(m[2]) + (frac ? `.${frac}` : "");
-  const zero = /^[0,.]*$/.test(body);
-  return (m[1] === "-" && !zero ? "-" : "") + body;
-}
-
 /** 비율 문자열("0.012345") → 퍼센트 문자열("+1.23%"). 소수점을 두 자리 옮기는 것도 문자열로 한다. */
 export function formatRatioPct(value: string | null | undefined, digits = 2, signed = true): string {
   if (value == null) return "—";

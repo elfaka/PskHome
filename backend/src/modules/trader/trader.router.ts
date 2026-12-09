@@ -37,8 +37,6 @@ const LoginBody = z.object({
 const CodeBody = z.object({ code: z.string().min(1).max(16) });
 const HaltBody = z.object({ reason: z.string().max(200).default("") });
 const ResumeBody = z.object({ note: z.string().max(200).default("") });
-/** 엔진 전략 ID (c2_momentum·c1_trend 등 — 소문자·숫자·밑줄) */
-const STRATEGY_ID = /^[a-z0-9_]{1,64}$/;
 const StrategyBody = z.object({ enabled: z.boolean() });
 const SettingsBody = z.object({ values: z.record(z.string(), z.union([z.string(), z.null()])) });
 
@@ -335,7 +333,7 @@ export function createTraderRouter(throttle = new LoginThrottle()): Router {
   });
 
   router.get("/trader/decisions", async (req, res) => {
-    const strategy = typeof req.query.strategy === "string" && STRATEGY_ID.test(req.query.strategy)
+    const strategy = typeof req.query.strategy === "string" && /^[a-z_]{1,64}$/.test(req.query.strategy)
       ? req.query.strategy
       : undefined;
     res.json(
@@ -359,13 +357,14 @@ export function createTraderRouter(throttle = new LoginThrottle()): Router {
   router.get("/trader/chart", async (req, res) => {
     const interval = charts.parseInterval(req.query.interval);
     if (!charts.isSymbol(req.query.symbol) || interval == null) {
-      throw new HttpError(400, "BAD_REQUEST", "symbol(마켓 코드, 예: KRW-BTC)과 interval(60 또는 300)을 확인하세요.");
+      throw new HttpError(400, "BAD_REQUEST", "symbol(영숫자 16자 이하)과 interval(60 또는 300)을 확인하세요.");
     }
     res.json(await charts.getChart(account(), req.query.symbol, interval));
   });
 
-  router.get("/trader/weekly", async (_req, res) => {
-    res.json(await charts.getWeekly());
+  router.get("/trader/scores", async (req, res) => {
+    if (!charts.isSymbol(req.query.symbol)) throw new HttpError(400, "BAD_REQUEST", "symbol(영숫자 16자 이하)을 확인하세요.");
+    res.json(await charts.getScores(req.query.symbol));
   });
 
   router.get("/trader/stats", async (_req, res) => {
@@ -390,7 +389,7 @@ export function createTraderRouter(throttle = new LoginThrottle()): Router {
   router.post("/trader/control/strategies/:id", requireSameOrigin, async (req, res, next) => {
     const body = StrategyBody.safeParse(req.body);
     const id = String(req.params.id);
-    if (!body.success || !STRATEGY_ID.test(id)) {
+    if (!body.success || !/^[a-z_]{1,64}$/.test(id)) {
       throw new HttpError(400, "BAD_REQUEST", "잘못된 요청입니다.");
     }
     // 켜기는 위험이 커지는 방향 → 2단계 인증

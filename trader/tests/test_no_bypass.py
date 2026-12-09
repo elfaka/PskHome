@@ -55,11 +55,11 @@ def test_strategy_does_not_touch_broker_or_store() -> None:
                 assert not m.startswith(forbidden), f"{p.name} imports {m}"
 
 
-NETWORK_MODULE = "marketdata/backend_client.py"
+NETWORK_MODULE = "marketdata/stocksim_client.py"
 
 
-def test_network_only_in_read_only_backend_client() -> None:
-    """네트워크는 백엔드 읽기 전용 클라이언트에서만. 거래소 직접 연결·실주문 코드는 없다."""
+def test_network_only_in_read_only_stocksim_client() -> None:
+    """네트워크는 stocksim 읽기 전용 클라이언트에서만. 증권사 직접 연결·실주문 코드는 없다."""
     banned = ("requests", "httpx", "aiohttp", "urllib.request", "websockets", "socket")
     for p in _files():
         if p.relative_to(SRC).as_posix() == NETWORK_MODULE:
@@ -76,7 +76,7 @@ def test_network_only_in_read_only_backend_client() -> None:
                 assert not n.startswith(banned), f"{p.relative_to(SRC)} imports {n}"
 
 
-def test_backend_client_only_reads() -> None:
+def test_stocksim_client_only_reads() -> None:
     src = (SRC / NETWORK_MODULE).read_text(encoding="utf-8")
     for forbidden in ("/orders", "/reset", ".post(", ".put(", ".delete(", ".patch(", ".request(", "method="):
         assert forbidden not in src, forbidden

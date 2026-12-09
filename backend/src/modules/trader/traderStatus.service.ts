@@ -26,7 +26,7 @@ export function plain(v: unknown): string {
 
 /** 상태 신호가 이보다 오래되면 "응답 없음" */
 export const HEARTBEAT_STALE_MS = 30_000;
-/** 시세가 이보다 오래되면 경고 (24시간 시장 — 언제든) */
+/** 장중 시세가 이보다 오래되면 경고 */
 export const QUOTE_STALE_MS = 60_000;
 
 function parse(v: unknown): Json | null {
@@ -47,20 +47,32 @@ function iso(v: unknown): string | null {
 }
 
 /**
- * 거래일 경계 — 엔진(trader.market)과 같이 KST 09:00 에 바뀐다. KST 09:00 = UTC 00:00 이므로
- * 거래일 = UTC 날짜, 그날 시작 = UTC 자정이다. 업비트 원화 마켓은 24시간 열려 있어 장 구간이 없다.
+ * 한국거래소 장 구간 (KST 평일, 휴장일은 모른다 — 화면 표시·경고에만 쓴다)
+ * - continuous: 09:00~15:20 정규장 (체결이 계속 들어온다)
+ * - closing_auction: 15:20~15:30 장 마감 동시호가 — 체결 없이 호가만 쌓이다 15:30 에 한 번에 체결된다
+ * - closed: 그 밖
  */
-export const TRADE_DAY_START_UTC = "CAST(UTC_DATE() AS DATETIME)";
+export type MarketPhase = "continuous" | "closing_auction" | "closed";
 
-/** 거래일 (YYYY-MM-DD) — KST 09:00 에 바뀐다 */
-export function tradeDate(now: Date): string {
-  return now.toISOString().slice(0, 10);
+export function marketPhase(now: Date): MarketPhase {
+  const kst = new Date(now.getTime() + 9 * 3_600_000);
+  const day = kst.getUTCDay();
+  const minutes = kst.getUTCHours() * 60 + kst.getUTCMinutes();
+  if (day < 1 || day > 5) return "closed";
+  if (minutes >= 9 * 60 && minutes < 15 * 60 + 20) return "continuous";
+  if (minutes >= 15 * 60 + 20 && minutes < 15 * 60 + 30) return "closing_auction";
+  return "closed";
+}
+
+/** KST 평일 09:00~15:30 (마감 동시호가 포함) */
+export function isMarketHours(now: Date): boolean {
+  return marketPhase(now) !== "closed";
 }
 
 async function states(): Promise<Map<string, { value: Json | null; updatedAt: string | null; updatedBy: string | null }>> {
   const rows = await traderQuery<Row>(
     "SELECT `key`, `value`, updated_at, updated_by FROM engine_state WHERE `key` IN " +
-      "('heartbeat', 'killswitch', 'strategy_switches', 'settings', 'settings_effective')"
+      "('heartbeat', 'killswitch', 'strategy_switches', 'settings', 'settings_effective', 'universe')"
   );
   return new Map(
     rows.map((r) => [
@@ -96,11 +108,31 @@ function settingsState(eff: Json | null, doc: Json | null): TraderSettingsState 
   };
 }
 
-/** 엔진이 보는 마켓 (trader.env TRADER_SYMBOLS — 엔진이 settings_effective.info 에 남긴다) */
-function symbolsOf(settings: TraderSettingsState | null, hb: Json | null): string[] {
-  const fromInfo = ((settings?.info as Json | null)?.symbols as unknown[] | undefined)?.map(String) ?? [];
-  if (fromInfo.length) return fromInfo;
-  return Object.keys((hb?.last_quote_at as Record<string, string>) ?? {}).sort();
+/** 오늘 볼 종목 (엔진 engine_state universe) + 지금 실제로 보는 종목 (선정 밖 보유 종목 포함) */
+function universeState(doc: Json | null, settings: TraderSettingsState | null): TraderStatus["universe"] {
+  const watching = ((settings?.info as Json | null)?.symbols as unknown[] | undefined)?.map(String) ?? [];
+  if (!doc && watching.length === 0) return null;
+  const picks = Array.isArray(doc?.symbols) ? (doc!.symbols as Json[]) : [];
+  return {
+    date: str(doc?.date),
+    mode: str(doc?.mode),
+    source: str(doc?.source),
+    at: iso(doc?.at),
+    symbols: picks.map((p) => ({
+      symbol: String(p.symbol ?? ""),
+      name: str(p.name),
+      score: str(p.score),
+      foreigner: str(p.foreigner),
+      institution: str(p.institution),
+      pinned: Boolean(p.pinned),
+    })),
+    excluded: (Array.isArray(doc?.excluded) ? (doc!.excluded as Json[]) : []).slice(0, 30).map((e) => ({
+      symbol: String(e.symbol ?? ""),
+      name: str(e.name),
+      reason: String(e.reason ?? ""),
+    })),
+    watching,
+  };
 }
 
 export async function getStatus(now = new Date()): Promise<TraderStatus> {
@@ -123,6 +155,8 @@ export async function getStatus(now = new Date()): Promise<TraderStatus> {
   const heartbeatAt = iso(hb?.at);
   const age = heartbeatAt ? now.getTime() - new Date(heartbeatAt).getTime() : null;
   const state = heartbeatAt == null ? "unknown" : age! > HEARTBEAT_STALE_MS ? "stale" : "running";
+  const phase = marketPhase(now);
+  const marketOpen = phase !== "closed";
   // 킬스위치 상태를 읽지 못하는 경우는 없다 (행이 없으면 엔진도 "꺼짐 아님"으로 본다)
   const halted = Boolean(killValue?.halted);
 
@@ -135,14 +169,15 @@ export async function getStatus(now = new Date()): Promise<TraderStatus> {
   for (const [sym, why] of Object.entries(dataIssues)) {
     alerts.push({ level: "warn", code: "DATA_ISSUE", message: `${sym}: ${why}` });
   }
-  // 24시간 시장이라 언제든 본다. 엔진은 2초마다 최근 체결을 받는다
-  if (state === "running") {
+  // 정규장에서만 본다. 마감 동시호가(15:20~15:30)에는 원래 체결이 없다.
+  // 마지막 시세는 모든 종목 중 가장 최근 것이라, 한 종목의 VI(약 2분 단일가)로는 울리지 않는다
+  if (phase === "continuous" && state === "running") {
     const q = lastQuoteAt ? now.getTime() - new Date(lastQuoteAt).getTime() : Infinity;
     if (q > QUOTE_STALE_MS)
       alerts.push({
         level: "warn",
         code: "QUOTE_STALE",
-        message: "시세가 1분 넘게 들어오지 않았습니다 (업비트 시세 · 백엔드 /api/crypto 연결 확인).",
+        message: "정규장(09:00~15:20)인데 시세가 1분 넘게 들어오지 않았습니다 (stocksim 연결 확인).",
       });
   }
   if (settings?.rejected) alerts.push({ level: "warn", code: "SETTINGS_REJECTED", message: `엔진이 설정 변경을 거부했습니다: ${settings.rejected.reason}` });
@@ -172,12 +207,13 @@ export async function getStatus(now = new Date()): Promise<TraderStatus> {
     },
     lastQuoteAt,
     lastQuoteBySymbol,
-    tradeDate: tradeDate(now),
+    marketOpen,
+    marketPhase: phase,
     switches: Object.fromEntries(
       Object.entries((switchesDoc?.values as Record<string, unknown>) ?? {}).map(([k, v]) => [k, Boolean(v)])
     ),
     settings,
-    symbols: symbolsOf(settings, hb),
+    universe: universeState(st.get("universe")?.value ?? null, settings),
     alerts,
   };
 }
@@ -215,7 +251,8 @@ export async function getEquity(accountName: string, currentEquity: string | nul
   return { points, mdd: str(row?.mdd), current };
 }
 
-const TODAY_UTC = TRADE_DAY_START_UTC;
+const TODAY_UTC =
+  "CONVERT_TZ(DATE(CONVERT_TZ(UTC_TIMESTAMP(), '+00:00', '+09:00')), '+09:00', '+00:00')";
 
 export async function getStrategies(recentPerStrategy = 40): Promise<TraderStrategyRow[]> {
   const st = await states();
@@ -282,6 +319,8 @@ const INFO_EVENTS = new Set([
   "SETTINGS_REVERT",
   "SETTINGS_APPLIED",
   "SETTINGS_SEEDED",
+  "UNIVERSE_SELECTED",
+  "BREADTH_SIGNAL",
   "RECOVERED",
 ]);
 
@@ -362,6 +401,22 @@ export function describeEvent(kind: string, detail: Json | null): EventText {
         by: "engine",
       };
     }
+    case "UNIVERSE_SELECTED": {
+      const syms = Array.isArray(d.symbols) ? (d.symbols as unknown[]).map(String) : [];
+      return { ...base, category: "universe", title: `오늘의 종목 선정 (${syms.length}개)`, detail: syms.join(", ") || null, by: "engine" };
+    }
+    case "BREADTH_SIGNAL": {
+      // 엔진의 시장 폭 그림자 기록 — 주문과 무관 (과매도 비율이 기준 이상인 날)
+      const ratio = d.ratio == null ? null : String(d.ratio);
+      const pct = ratio && /^\d+(\.\d+)?$/.test(ratio) ? `${(Math.round(Number(ratio) * 1000) / 10).toString()}%` : "—";
+      return {
+        ...base,
+        category: "system",
+        title: `시장 폭 신호 — 과매도 비율 ${pct}`,
+        detail: `거래대금 상위 ${plain(d.total)}종목 중 RSI14 < 30 이 ${plain(d.oversold)}종목 (기준 ${plain(d.threshold) || "0.30"}). 기록만 하고 주문하지 않습니다`,
+        by: "engine",
+      };
+    }
     case "ORDER_REJECTED": {
       const code = d.code == null ? null : String(d.code);
       return {
@@ -376,16 +431,6 @@ export function describeEvent(kind: string, detail: Json | null): EventText {
     case "DATA_INVALID":
       return { ...base, category: "data", title: "잘못된 시세를 무시함", detail: d.price != null ? `가격 ${groupNum(d.price)}` : null };
     case "DATA_GAP":
-      if (d.daily != null) {
-        // 주간 판단용 일봉 문제 (판단일 봉 없음·이어지지 않음) — 엔진이 5분마다 다시 받는다
-        return {
-          ...base,
-          category: "data",
-          title: `주간 판단 보류 — 일봉 문제${d.week != null ? ` (${String(d.week)} 주)` : ""}`,
-          detail: `${String(d.daily)}. 판단·주문하지 않고 5분마다 다시 받습니다`,
-          group: "DATA_GAP:daily",
-        };
-      }
       return {
         ...base,
         category: "data",
@@ -421,158 +466,6 @@ export function describeEvent(kind: string, detail: Json | null): EventText {
 const SIDE = (side: unknown) => (side === "BUY" ? "매수" : "매도");
 const ORDER_STATUS: Record<string, string> = { REJECTED: "주문 거부", CANCELED: "주문 취소", EXPIRED: "주문 만료" };
 
-// ── 주간 판단 (활동 로그) ─────────────────────────────────────────────────────
-
-/** 엔진 주간 목표 비중 전략 — c2_momentum 이 주문하고 c1_trend·c3_vol 은 그림자 (traderCharts.WEEKLY_STRATEGIES 와 같다) */
-const WEEKLY_ORDER_ID = "c2_momentum";
-/** T2 4시간 추세 그림자 (traderCharts.SWING_STRATEGY 와 같다) */
-const SWING_ID = "t2_ema4h";
-const WEEKLY_SHADOW: [string, string][] = [
-  ["c1_trend", "C1"],
-  ["c3_vol", "C3"],
-];
-
-/** 판단 기록 inputs 의 값 (JSON null → SQL NULL) */
-const jv = (path: string) =>
-  `CASE WHEN JSON_EXTRACT(inputs, '${path}') IS NULL OR JSON_TYPE(JSON_EXTRACT(inputs, '${path}')) = 'NULL'
-        THEN NULL ELSE JSON_UNQUOTE(JSON_EXTRACT(inputs, '${path}')) END`;
-
-/** "-22.31" → "−22.31%", "6.10" → "+6.10%" (SQL 이 소수 2자리로 반올림한 문자열 그대로) */
-function signedPct(v: unknown): string | null {
-  const s = v == null ? null : String(v).trim();
-  if (!s) return null;
-  return s.startsWith("-") ? `−${s.slice(1)}%` : `+${s}%`;
-}
-
-function targetText(pct: string | null): string {
-  if (pct == null) return "판단 불가";
-  if (pct === "0") return "현금";
-  if (pct === "100") return "보유";
-  return `보유 ${pct}%`;
-}
-
-/** 주문 전략(C2)의 판단 한 건 → 거래 여부 문구와 수준 */
-function tradeOutcome(r: Row): { text: string; level: TraderActivity["level"] } {
-  const action = String(r.action);
-  const side = action === "SELL" ? "매도" : "매수";
-  if (action === "WAIT") return { text: `판단 보류 — ${String(r.reason ?? "")}`.slice(0, 160), level: "warn" };
-  if (action === "HOLD") return { text: "거래 없음 (목표와 지금 비중이 같거나 차이가 작음)", level: "info" };
-  const rr = str(r.risk_result);
-  const why = str(r.risk_reason);
-  if (rr === "APPROVED") return { text: `${side} 주문`, level: "info" };
-  if (rr === "REJECTED") return { text: `${side} 시도 — 위험 관리가 막음${why ? ` (${why})` : ""} · 5분 뒤 다시`, level: "warn" };
-  if (rr === "STRATEGY_OFF") return { text: `전략이 꺼져 있어 ${side}하지 않음`, level: "warn" };
-  if (rr === "DUPLICATE") return { text: `이번 주 ${side} 주문이 이미 있음`, level: "info" };
-  return { text: `${side} 시도`, level: "info" };
-}
-
-/**
- * 주간 판단 → 활동 로그 줄 (C2 판단마다 한 줄, 같은 주·같은 마켓의 그림자 C1·C3 목표를 덧붙인다).
- * 엔진은 거래가 없는 판단(현금 유지 등)을 위험 이벤트로 남기지 않으므로, 판단 기록에서 직접 만든다.
- */
-async function weeklyActivity(limit: number): Promise<TraderActivity[]> {
-  const ids = [WEEKLY_ORDER_ID, ...WEEKLY_SHADOW.map(([id]) => id)];
-  const rows = await traderQuery<Row>(
-    `SELECT id, ts, strategy_id, symbol, action, reason, risk_result, risk_reason, late, week,
-            ROUND(CAST(tw AS DECIMAL(20,8)) * 100, 0) AS target_pct,
-            ROUND(CAST(ret AS DECIMAL(20,8)) * 100, 2) AS ret_pct
-       FROM (
-         SELECT id, ts, strategy_id, symbol, action, reason, risk_result, risk_reason,
-                ${jv("$.target_weight")} AS tw, ${jv("$.return_28d")} AS ret,
-                ${jv("$.late")} AS late, ${jv("$.week")} AS week
-           FROM strategy_decisions WHERE strategy_id IN (${ids.map(() => "?").join(",")})
-          ORDER BY id DESC LIMIT ?
-       ) x ORDER BY id DESC`,
-    [...ids, limit * 3]
-  );
-  const shadowOf = (sym: string, week: string | null, id: string) =>
-    rows.find((s) => s.strategy_id === id && s.symbol === sym && str(s.week) === week);
-  return rows
-    .filter((r) => r.strategy_id === WEEKLY_ORDER_ID)
-    .slice(0, limit)
-    .map((r): TraderActivity => {
-      const sym = String(r.symbol);
-      const week = str(r.week);
-      const target = targetText(r.target_pct == null ? null : plain(r.target_pct));
-      const outcome = tradeOutcome(r);
-      const ret = signedPct(r.ret_pct);
-      const shadows = WEEKLY_SHADOW.map(([id, short]) => {
-        const s = shadowOf(sym, week, id);
-        return s ? `${short} ${s.target_pct == null ? "—" : `${plain(s.target_pct)}%`}` : null;
-      }).filter((x): x is string => x != null);
-      const late = r.late === true || r.late === 1 || r.late === "true" || r.late === "1";
-      const detail = [
-        ret ? `28일 수익률 ${ret}` : null,
-        outcome.text,
-        shadows.length ? `그림자 ${shadows.join(" · ")}` : null,
-        late ? "늦은 판단 (엔진이 월요일 09:00 에 꺼져 있었음)" : null,
-      ]
-        .filter(Boolean)
-        .join(" · ");
-      const title = `주간 판단 — ${target}${week ? ` (${week} 주)` : ""}`;
-      return {
-        id: `decision-${String(r.id)}`,
-        ts: utcIso(str(r.ts)),
-        level: outcome.level,
-        source: "decision",
-        kind: "WEEKLY_DECISION",
-        symbol: sym,
-        category: "decision",
-        title,
-        detail,
-        code: null,
-        strategyId: WEEKLY_ORDER_ID,
-        by: "engine",
-        diff: null,
-        groupKey: `decision-${String(r.id)}`,
-        message: `${title} · ${detail}`,
-      };
-    });
-}
-
-/**
- * T2 4시간 추세 그림자 → 활동 로그 줄. 4시간마다 쌓이면 다른 기록을 가리므로 **목표가 바뀐 판단만** 한 줄 (첫 판단 포함).
- */
-async function swingActivity(limit: number): Promise<TraderActivity[]> {
-  const rows = await traderQuery<Row>(
-    `SELECT id, ts, symbol, reason, tw, prev_tw FROM (
-       SELECT id, ts, symbol, reason, tw, LAG(tw) OVER (PARTITION BY symbol ORDER BY id) AS prev_tw
-         FROM (
-           SELECT id, ts, symbol, reason, ${jv("$.target_weight")} AS tw
-             FROM strategy_decisions WHERE strategy_id = ?
-            ORDER BY id DESC LIMIT 500
-         ) recent
-     ) x
-     WHERE prev_tw IS NULL OR NOT (tw <=> prev_tw)
-     ORDER BY id DESC LIMIT ?`,
-    [SWING_ID, limit]
-  );
-  return rows.map((r): TraderActivity => {
-    const tw = str(r.tw);
-    const first = r.prev_tw == null;
-    const word = tw == null ? "판단 불가" : Number(tw) > 0 ? "보유" : "현금";
-    const title = first ? `T2 그림자 첫 판단 — ${word}` : `T2 그림자 — ${word === "보유" ? "보유로" : `${word}으로`} 전환`;
-    const detail = `${String(r.reason ?? "")} · 주문하지 않음 (4시간 추세 기록만)`;
-    return {
-      id: `swing-${String(r.id)}`,
-      ts: utcIso(str(r.ts)),
-      level: "info",
-      source: "decision",
-      kind: "SWING_DECISION",
-      symbol: str(r.symbol),
-      category: "decision",
-      title,
-      detail,
-      code: null,
-      strategyId: SWING_ID,
-      by: "engine",
-      diff: null,
-      groupKey: `swing-${String(r.id)}`,
-      message: `${title} · ${detail}`,
-    };
-  });
-}
-
 /** 체결 · 주문 실패 · 위험 이벤트를 시간순으로 합친다 (최근 limit 건). */
 export async function listActivity(accountName: string, limit: number): Promise<TraderActivity[]> {
   const fills = await traderQuery<Row>(
@@ -591,12 +484,11 @@ export async function listActivity(accountName: string, limit: number): Promise<
     "SELECT id, ts, kind, symbol, detail FROM risk_events ORDER BY id DESC LIMIT ?",
     [limit]
   );
-  const decisions = [...(await weeklyActivity(limit)), ...(await swingActivity(limit))];
 
   const out: TraderActivity[] = [
     ...fills.map((f): TraderActivity => {
       const title = `${SIDE(f.side)} 체결`;
-      const detail = `${groupNum(f.qty)} × ${groupNum(f.price)}원`;
+      const detail = `${groupNum(f.qty)}주 × ${groupNum(f.price)}원`;
       return {
         id: `fill-${String(f.id)}`,
         ts: utcIso(str(f.ts)),
@@ -617,7 +509,7 @@ export async function listActivity(accountName: string, limit: number): Promise<
     }),
     ...orders.map((o): TraderActivity => {
       const title = `${ORDER_STATUS[String(o.status)] ?? String(o.status)} (${SIDE(o.side)})`;
-      const detail = `수량 ${groupNum(o.qty)}${o.reject_reason ? ` · ${String(o.reject_reason)}` : ""}`;
+      const detail = `${groupNum(o.qty)}주${o.reject_reason ? ` · ${String(o.reject_reason)}` : ""}`;
       return {
         id: `order-${String(o.id)}`,
         ts: utcIso(str(o.updated_at)),
@@ -653,7 +545,6 @@ export async function listActivity(accountName: string, limit: number): Promise<
       };
     }),
   ];
-  out.push(...decisions);
   out.sort((a, b) => (b.ts ?? "").localeCompare(a.ts ?? ""));
   return out.slice(0, limit);
 }

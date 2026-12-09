@@ -121,7 +121,7 @@ export async function getSummary(accountName: string): Promise<TraderSummary> {
           WHERE p.account_id = ? AND p.qty <> 0
        ) m
        LEFT JOIN daily_equity d
-         ON d.account_id = ? AND d.trade_date = UTC_DATE()`, // 거래일은 KST 09:00 (= UTC 자정) 에 바뀐다
+         ON d.account_id = ? AND d.trade_date = DATE(CONVERT_TZ(UTC_TIMESTAMP(), '+00:00', '+09:00'))`,
     [acc.id, acc.id, acc.id, acc.id]
   );
   const [open] = await traderQuery<Row>(

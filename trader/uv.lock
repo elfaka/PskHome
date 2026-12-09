@@ -609,7 +609,6 @@ dependencies = [
     { name = "alembic" },
     { name = "cryptography" },
     { name = "httpx" },
-    { name = "numpy" },
     { name = "pydantic" },
     { name = "pydantic-settings" },
     { name = "pymysql" },
@@ -626,6 +625,7 @@ dev = [
 ]
 ml = [
     { name = "lightgbm" },
+    { name = "numpy" },
 ]
 
 [package.metadata]
@@ -633,7 +633,6 @@ requires-dist = [
     { name = "alembic", specifier = ">=1.14,<2" },
     { name = "cryptography", specifier = ">=43" },
     { name = "httpx", specifier = ">=0.27,<1" },
-    { name = "numpy", specifier = ">=2.0,<3" },
     { name = "pydantic", specifier = ">=2.9,<3" },
     { name = "pydantic-settings", specifier = ">=2.7,<3" },
     { name = "pymysql", specifier = ">=1.1.1,<2" },
@@ -648,7 +647,10 @@ dev = [
     { name = "pytest-asyncio", specifier = ">=0.24" },
     { name = "ruff", specifier = ">=0.8" },
 ]
-ml = [{ name = "lightgbm", specifier = ">=4.5,<5" }]
+ml = [
+    { name = "lightgbm", specifier = ">=4.5,<5" },
+    { name = "numpy", specifier = ">=2.0,<3" },
+]
 
 [[package]]
 name = "typing-extensions"

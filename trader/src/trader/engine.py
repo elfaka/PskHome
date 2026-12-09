@@ -4,18 +4,15 @@
 - 시세 루프: 시세 1건을 끝까지 처리한 다음에 다음 시세를 받는다
 - 체결 루프: 브로커 실행 이벤트를 DB 에 반영한다. 실패하면 엔진을 멈춘다
 - 감시 루프: 단일 인스턴스 락, DB 헬스, 킬스위치, 화면 설정·전략 스위치를 주기적으로 확인하고 상태 신호를 남긴다
-- 맥락 루프: 맥락 공급부가 있으면 돈다 (지금은 없음)
+- 맥락 루프: (stocksim 일 때) 지수·VIX·수급·상하한가를 받는다
 
 전략
 - 주문하는 전략은 하나, 나머지는 그림자(신호·성과만 기록)
-- 신호(BUY/SELL/EXIT)마다 5·15·30·60분 성과를 남긴다
-- 주간 목표 비중 전략(C2 주문, C1·C3 그림자): 1분봉이 끝날 때마다 이번 주(월요일 09:00 KST~) 판단이 끝났는지 보고,
-  안 끝났으면 일요일 일봉 종가로 목표 비중을 정해 종목 칸(평가금액 / 종목 수)을 맞춘다 (rebalance.py).
-  주문 ID 의 신호 시각이 그 주 월요일 09:00 이라 같은 주에 두 번 주문되지 않는다. 위험 관리가 거부하면 5분 뒤 다시
+- 신호(BUY/SELL/EXIT)마다 5·15·30분·장마감 성과를 남긴다
 
 규칙 청산 (전략·AI 를 거치지 않는다)
 - 매수 때 위험 관리가 정한 손절·목표가에 닿으면 EXIT
-- 24시간 시장이라 장마감 청산은 없다. 보유 평가액이 최소 주문 금액 미만(먼지)이면 청산을 시도하지 않는다
+- eod_exit 시각(KST)이 되면 보유분 EXIT
 
 멈춤 규칙
 - 기록과 실제가 어긋날 수 있는 오류(FatalEngineError, 락 상실, 체결 기록 실패)는 즉시 종료(exit 2).
@@ -27,28 +24,26 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import itertools
 import logging
 from collections import defaultdict
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 
+from trader.breadth import BreadthRecorder
 from trader.broker.base import Broker, OrderNotFound
 from trader.broker.paper import PaperBroker
-from trader.clock import Clock, SimClock
+from trader.clock import KST, Clock, SimClock, kst_trade_date, to_kst
 from trader.control import HEARTBEAT_KEY, RuntimeControls, SettingsChange, fee_schedule, risk_limits
 from trader.domain import Bar, ExecKind, ExecutionEvent, OrderStatus, Quote, Side
 from trader.execution.gateway import FatalEngineError, OrderGateway, OrderIntent
 from trader.indicators import IndicatorBook
 from trader.logging_setup import log_fields
-from trader.market import MIN_ORDER_VALUE, day_start, trade_date
 from trader.marketdata.bars import BarAggregator, BarUpdate, bucket_start
 from trader.marketdata.context import ContextProvider, NullContextProvider
 from trader.money import ZERO
 from trader.performance import direction_of, evaluate, horizons_for
-from trader.rebalance import daily_closes, decision_day, plan, week_monday
 from trader.recovery import RecoveryReport, recover
 from trader.risk.health import TradingHealth
 from trader.risk.killswitch import KillSwitch
@@ -56,22 +51,14 @@ from trader.risk.manager import RiskContext, RiskManager, equity
 from trader.storage.db import InstanceLock
 from trader.storage.store import TradingStore
 from trader.strategy.base import ORDER_ACTIONS, Decision, MarketView, PortfolioView, Strategy
-from trader.strategy.swing import SwingStrategy
-from trader.strategy.weekly import BAND, WeeklyStrategy
+from trader.universe import UniverseController
 
 log = logging.getLogger(__name__)
 
 EXIT_OK = 0
 EXIT_FATAL = 2
 RISK_EXIT_ID = "risk_exit"
-# 주간 리밸런싱을 다시 시도하는 간격 (위험 관리 거부·데이터 문제·일봉 받기 실패)
-WEEKLY_RETRY = timedelta(minutes=5)
-# 월요일 09:00 에서 이만큼 넘겨 판단하면 판단 기록에 late 로 남긴다 (검증은 월요일 시가 체결)
-WEEKLY_LATE = timedelta(hours=1)
-# 4시간봉 그림자 판단 (T2): 방금 끝난 봉이 아직 안 올라왔으면 1분 뒤, 봉이 이어지지 않으면 5분 뒤 다시
-SWING_WAIT = timedelta(minutes=1)
-SWING_GAP_RETRY = timedelta(minutes=5)
-FOUR_HOURS = timedelta(hours=4)
+EOD_EXIT_ID = "eod_exit"
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,6 +69,10 @@ class EngineConfig:
     quote_flush_size: int
     killswitch_poll_s: float
     health_check_s: float
+    eod_exit: time | None = None
+    # 정규장 시작 (KST). 이보다 이른 체결(NXT 프리마켓 08:00~08:50)은 봉·지표에 넣지 않는다
+    session_open: time = time(9, 0)
+    session_close: time = time(15, 30)
     # 기록용 보조 봉 (예: 5분봉)
     extra_bar_intervals: tuple[int, ...] = ()
 
@@ -90,20 +81,6 @@ class EngineConfig:
 class StrategySlot:
     strategy: Strategy
     shadow: bool
-
-
-@dataclass(slots=True)
-class WeeklySlot:
-    strategy: WeeklyStrategy
-    shadow: bool
-
-
-@dataclass(slots=True)
-class SwingSlot:
-    """4시간봉 목표 비중 전략 — 그림자만 (주문 경로 없음)."""
-
-    strategy: SwingStrategy
-    shadow: bool = True
 
 
 @dataclass(slots=True)
@@ -132,43 +109,19 @@ class Engine:
         context: ContextProvider | None = None,
         controls: RuntimeControls | None = None,
         info: dict[str, object] | None = None,
+        universe: UniverseController | None = None,
+        on_symbols: Callable[[list[str]], None] | None = None,
         candles: Callable[[str], Awaitable[list[Bar]]] | None = None,
-        weekly: list[WeeklySlot] | None = None,
-        daily: Callable[[str, int], Awaitable[list[Bar]]] | None = None,
-        swing: list[SwingSlot] | None = None,
-        four_hour: Callable[[str, int], Awaitable[list[Bar]]] | None = None,
+        breadth: BreadthRecorder | None = None,
     ) -> None:
-        weekly = weekly or []
-        swing = swing or []
-        if any(not s.shadow for s in swing):
-            raise ValueError("4시간봉 전략은 그림자로만 둘 수 있다")
-        if sum(1 for s in strategies if not s.shadow) + sum(1 for w in weekly if not w.shadow) > 1:
+        if sum(1 for s in strategies if not s.shadow) > 1:
             raise ValueError("주문하는 전략은 하나만 둘 수 있다")
-        if not strategies and not weekly:
-            raise ValueError("전략이 하나 이상 필요하다")
         self.cfg = cfg
         self.store = store
         self.broker = broker
         self.clock = clock
         self.lock = lock
         self.strategies = strategies
-        self.weekly = weekly
-        # 일봉 공급 (종목, 필요한 개수) → 일봉. 없으면 주간 전략은 판단하지 않는다 (feed=upbit 에서만 있다)
-        self._daily = daily
-        # (전략, 종목) → 판단을 마친 주의 월요일 / 다음 시도 시각
-        self._weekly_done: dict[tuple[str, str], date] = {}
-        self._weekly_retry: dict[tuple[str, str], datetime] = {}
-        # 종목 → (월요일, 일봉) — 한 주에 한 번 받는다
-        self._daily_cache: dict[str, tuple[date, list[Bar]]] = {}
-        self._daily_gap_noted: set[tuple[str, date]] = set()
-        # 4시간봉 그림자 (T2). 공급이 없으면 판단하지 않는다 (feed=upbit 에서만 있다)
-        self.swing = swing
-        self._four_hour = four_hour
-        # (전략, 종목) → 판단을 마친 4시간봉 시작 / 다음 시도 시각
-        self._swing_done: dict[tuple[str, str], datetime] = {}
-        self._swing_retry: dict[tuple[str, str], datetime] = {}
-        self._swing_cache: dict[str, tuple[datetime, list[Bar]]] = {}
-        self._swing_gap_noted: set[tuple[str, datetime]] = set()
         self.account_id = account_id
         self.context: ContextProvider = context or NullContextProvider()
         self.risk = risk
@@ -180,10 +133,14 @@ class Engine:
         self.quotes: dict[str, Quote] = {}
         self.bars = BarAggregator(cfg.bar_interval_s)
         self.extra_bars = [BarAggregator(i) for i in cfg.extra_bar_intervals]
-        # 지금 시세·판단을 보는 종목. 브로커 시세 구독이 이 set 을 그대로 참조한다
+        # 지금 시세·판단을 보는 종목 (자동 선정이면 바뀐다). 브로커 시세 구독이 이 set 을 그대로 참조한다
         self.active: set[str] = set(cfg.symbols)
-        # 기동 때 DB 봉이 모자라면 백엔드 1분봉으로 지표를 미리 채운다 (과거 봉으로 판단·주문하지 않는다)
+        self.universe = universe
+        self._on_symbols = on_symbols
         self._candles = candles
+        # 시장 폭 그림자 기록 (하루 한 번, 주문과 무관 — 감시 루프가 별도 작업으로 띄운다)
+        self.breadth = breadth
+        self._breadth_task: asyncio.Task[object] | None = None
         self.indicators: defaultdict[str, IndicatorBook] = defaultdict(IndicatorBook)
         self.positions: dict[str, Decimal] = {}
         self.protect: dict[str, _Protect] = {}
@@ -209,6 +166,7 @@ class Engine:
         self.recovery: RecoveryReport | None = None
         self.stats = {
             "quotes": 0,
+            "off_session_skipped": 0,
             "bars": 0,
             "decisions": 0,
             "orders_sent": 0,
@@ -217,13 +175,12 @@ class Engine:
         }
 
     @property
-    def strategy(self) -> Strategy | WeeklyStrategy:
+    def strategy(self) -> Strategy:
         """주문하는 전략 (없으면 첫 전략)."""
-        slots: list[StrategySlot | WeeklySlot] = [*self.strategies, *self.weekly]
-        for s in slots:
+        for s in self.strategies:
             if not s.shadow:
                 return s.strategy
-        return slots[0].strategy
+        return self.strategies[0].strategy
 
     # ── 실행 ─────────────────────────────────────────────────────────────
 
@@ -244,7 +201,8 @@ class Engine:
         )
         self._load_positions()
         self._restore_shadow_positions()
-        await self._warm_up()
+        self._warm_up()
+        await self._refresh_universe()
         exec_task = asyncio.create_task(self._execution_loop(), name="executions")
         watch_task = asyncio.create_task(self._watch_loop(), name="watchdog")
         ctx_task = asyncio.create_task(self.context.run(), name="context")
@@ -266,12 +224,15 @@ class Engine:
             self._safe_risk_event("ENGINE_ERROR", {"err": repr(e)[:500]})
             code = EXIT_FATAL
         finally:
-            tasks = [watch_task, exec_task, ctx_task]
+            tasks = [watch_task, exec_task, ctx_task] + ([self._breadth_task] if self._breadth_task else [])
             for t in tasks:
                 t.cancel()
             for t in tasks:
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await t
+            if self.breadth is not None:
+                with contextlib.suppress(Exception):
+                    await self.breadth.close()
             self._flush_quotes()
             await self.broker.close()
             if self.lock is not None:
@@ -292,32 +253,14 @@ class Engine:
             stop, take = self.store.latest_entry_levels(self.account_id, sym)
             self.protect[sym] = _Protect(stop, take)
 
-    async def _warm_up(self) -> None:
-        """최근 봉으로 지표·전략을 채운다 — DB 봉, 모자라면 백엔드 1분봉 (진행 중인 봉은 쓰지 않는다).
-
-        다음 봉과 이어지지 않으면 누락 감지가 다시 초기화한다. 과거 봉으로 판단·주문하지 않는다.
-        """
+    def _warm_up(self) -> None:
+        """DB 에 쌓인 최근 봉으로 지표·전략을 채운다. 다음 봉과 이어지지 않으면 누락 감지가 다시 초기화한다."""
         for sym in sorted(self.active):
-            bars = self._db_bars(sym)
-            if len(bars) < self._need_bars and self._candles is not None and self.cfg.bar_interval_s == 60:
-                try:
-                    fetched = await self._candles(sym)
-                except Exception as e:
-                    log.warning("candle warm-up failed", extra=log_fields(symbol=sym, err=str(e)[:200]))
-                    fetched = []
-                current = bucket_start(self.clock.now(), self.cfg.bar_interval_s)
-                done = [b for b in fetched if b.start_ts < current]
-                if len(done) > len(bars):
-                    bars = done[-self._need_bars :]
-            self._feed_history(sym, bars)
-
-    @property
-    def _warmup(self) -> int:
-        return max((s.strategy.warmup_bars for s in self.strategies), default=0)
+            self._feed_history(sym, self._db_bars(sym))
 
     @property
     def _need_bars(self) -> int:
-        return max(self._warmup, 40)
+        return max(max(s.strategy.warmup_bars for s in self.strategies), 40)
 
     def _db_bars(self, sym: str) -> list[Bar]:
         try:
@@ -326,19 +269,88 @@ class Engine:
             log.exception("warm-up read failed", extra=log_fields(symbol=sym))
             return []
 
+    def _in_session(self, ts: datetime) -> bool:
+        t = to_kst(ts).time()
+        return self.cfg.session_open <= t < self.cfg.session_close
+
     def _feed_history(self, sym: str, bars: list[Bar]) -> None:
         view = PortfolioView(ZERO, ZERO, ZERO)
-        for b in bars:
+        # 정규장 봉만 — 백엔드 1분봉에는 NXT 프리마켓·애프터마켓 봉도 있다
+        for b in (b for b in bars if self._in_session(b.start_ts)):
             snap = self.indicators[sym].add(b)
             for slot in self.strategies:
                 # 판단은 버린다 — 과거 봉으로 주문하지 않는다
                 slot.strategy.on_bar(b, view, MarketView(now=b.start_ts, indicators=snap))
+
+    async def _warm_up_new(self, sym: str) -> None:
+        """새로 들어온 종목: DB 봉, 부족하면 백엔드 1분봉으로 지표를 채운다 (진행 중인 봉은 쓰지 않는다)."""
+        bars = self._db_bars(sym)
+        if len(bars) < self._need_bars and self._candles is not None and self.cfg.bar_interval_s == 60:
+            try:
+                fetched = await self._candles(sym)
+            except Exception as e:
+                log.warning("candle warm-up failed", extra=log_fields(symbol=sym, err=str(e)[:200]))
+                fetched = []
+            current = bucket_start(self.clock.now(), self.cfg.bar_interval_s)
+            done = [b for b in fetched if b.start_ts < current]
+            if len(done) > len(bars):
+                bars = done[-self._need_bars :]
+        self._feed_history(sym, bars)
+
+    # ── 종목 (자동 선정) ─────────────────────────────────────────────────
+
+    def _held_symbols(self) -> set[str]:
+        held = {s for s, q in self.positions.items() if q > 0}
+        try:
+            held |= {o.symbol for o in self.store.list_open_orders(self.account_id)}
+        except Exception as e:
+            self._db_failed("list_open_orders", e)
+        return held
+
+    async def _refresh_universe(self) -> None:
+        if self.universe is None or self.controls is None:
+            return
+        try:
+            new = await self.universe.maybe_refresh(
+                self.controls.current, self._held_symbols(), self.clock.now()
+            )
+        except Exception as e:
+            log.warning("universe refresh failed", extra=log_fields(err=str(e)[:200]))
+            return
+        if new is None:
+            return
+        await self.set_symbols(new)
+
+    async def set_symbols(self, symbols: list[str]) -> None:
+        """볼 종목을 바꾼다. 새 종목은 지표를 채우고, 빠진 종목은 시세·판단을 멈춘다 (보유 종목은 universe 가 남겨 둔다)."""
+        added = [s for s in symbols if s not in self.active]
+        removed = sorted(self.active - set(symbols))
+        for sym in added:
+            await self._warm_up_new(sym)
+        self.active.clear()
+        self.active.update(symbols)
+        for sym in removed:
+            self.health.data_issues.pop(sym, None)
+            self._recovering.pop(sym, None)
+        if self._on_symbols is not None:
+            self._on_symbols(list(symbols))
+        self.info["symbols"] = list(symbols)
+        if self.controls is not None:
+            self.controls.publish(self.clock.now(), dict(self.info))
+        log.warning("symbols changed", extra=log_fields(symbols=list(symbols), added=added, removed=removed))
 
     # ── 시세 ─────────────────────────────────────────────────────────────
 
     async def _on_quote(self, q: Quote) -> None:
         if isinstance(self.clock, SimClock):
             self.clock.advance_to(q.ts)
+        if not self._in_session(q.ts):
+            # 정규장 밖 체결은 봉·지표·현재가에 넣지 않는다.
+            # - 장 전: 토스 시세에 NXT 프리마켓(08:00~08:50) 체결이 섞여 온다 → 오늘 VWAP 에 섞인다.
+            # - 장 후: 15:20~15:30 종가 단일가 뒤 종가 체결이 15:30~15:33 에 찍힌다. 그 체결로 만든 봉은
+            #   다음 날 09:00 첫 체결이 와서야 완성되고, 15:19 봉과 사이가 비어 장 시작마다 "봉 누락 10~12개" 로 잡혔다.
+            self.stats["off_session_skipped"] += 1
+            return
         self.stats["quotes"] += 1
 
         prev = self.quotes.get(q.symbol)
@@ -378,7 +390,7 @@ class Engine:
             del self._quote_buf[: -self.cfg.quote_flush_size * 10]
 
     def _update_day_baseline(self) -> None:
-        today = trade_date(self.clock.now())
+        today = kst_trade_date(self.clock.now())
         if self._day == today and self._day_start_equity is not None:
             return
         if self._day != today:
@@ -407,9 +419,8 @@ class Engine:
         self.stats["bars"] += 1
         self._record_bar(upd)
 
-        interval = timedelta(seconds=bar.interval_s)
-        if self.clock.now() - (bar.start_ts + interval) > interval * 2:
-            # 한참 전에 끝난 봉 (시세가 끊겼다가 이어진 경우) — 봉은 다음 체결이 와야 완성된다.
+        if kst_trade_date(bar.start_ts) != kst_trade_date(self.clock.now()):
+            # 전날 마지막 봉 — 봉은 다음 체결이 와야 완성되므로 다음 날 첫 체결 때 여기로 온다.
             # 지표·전략 상태만 이어 붙이고, 지난 봉으로 판단·주문하지 않는다.
             self._feed_history(sym, [bar])
             return
@@ -420,7 +431,7 @@ class Engine:
             for slot in self.strategies:
                 slot.strategy.reset(sym)
             self.health.data_issues[sym] = f"봉 누락 {upd.missing_before}개"
-            self._recovering[sym] = max(self._warmup, 1)
+            self._recovering[sym] = max(s.strategy.warmup_bars for s in self.strategies)
             self._safe_risk_event(
                 "DATA_GAP", {"missing": upd.missing_before, "bar": bar.start_ts}, symbol=sym
             )
@@ -454,8 +465,6 @@ class Engine:
                 bar.close,
                 slot.strategy.on_bar(bar, slot_view, market),
             )
-        await self._weekly_step(sym)
-        await self._swing_step(sym)
 
     async def _run_strategy(
         self, slot: StrategySlot, bar_ts: datetime, bar_end: datetime, sym: str, close: Decimal, d: Decision
@@ -486,7 +495,7 @@ class Engine:
                     direction_of(d.action),
                     bar_end,
                     close,
-                    horizons_for(bar_end),
+                    horizons_for(bar_end, self.cfg.session_close),
                 )
         except Exception as e:
             # 판단 기록이 없으면 주문하지 않는다
@@ -557,8 +566,14 @@ class Engine:
 
     def _risk_context(self) -> RiskContext:
         self.killswitch.refresh(force=True)
-        today = trade_date(self.clock.now())
+        today = kst_trade_date(self.clock.now())
+        ctx = self.context.snapshot()
         atr = {s: b.last.atr14 for s, b in self.indicators.items() if b.last is not None and b.last.atr14}
+        upper = {
+            s: c.upper_limit
+            for s, c in ctx.symbols.items()
+            if c.upper_limit is not None and c.limits_date == today
+        }
         return RiskContext(
             now=self.clock.now(),
             halted=self.killswitch.halted,
@@ -568,6 +583,8 @@ class Engine:
             quotes=dict(self.quotes),
             day_start_equity=self._day_start_equity if self._day == today else None,
             atr=atr,
+            upper_limits=upper,
+            provides_price_limits=ctx.provides_price_limits,
         )
 
     # ── 그림자 가상 보유 ─────────────────────────────────────────────────
@@ -582,7 +599,7 @@ class Engine:
             self.shadow_pos.pop(key, None)
 
     def _roll_shadow_day(self) -> None:
-        today = trade_date(self.clock.now())
+        today = kst_trade_date(self.clock.now())
         if self._shadow_day != today:
             self._shadow_day = today
             self.shadow_pos.clear()
@@ -593,9 +610,10 @@ class Engine:
         if not ids:
             return
         now = self.clock.now()
-        self._shadow_day = trade_date(now)
+        self._shadow_day = kst_trade_date(now)
+        day_start = datetime.combine(self._shadow_day, time(0, 0), KST)
         try:
-            rows = self.store.shadow_signals_since(ids, day_start(self._shadow_day))
+            rows = self.store.shadow_signals_since(ids, day_start)
         except Exception:
             log.exception("shadow restore failed — 그림자 가상 보유를 비운 채로 시작한다")
             return
@@ -603,293 +621,13 @@ class Engine:
             if qty is not None and qty > 0:
                 self._apply_shadow(strategy_id, sym, action, qty)
 
-    # ── 주간 목표 비중 ───────────────────────────────────────────────────
-
-    # ── 4시간봉 그림자 (T2) ─────────────────────────────────────────────
-
-    @staticmethod
-    def _last_closed_4h(now: datetime) -> datetime:
-        """지금 시각 직전에 끝난 4시간봉의 시작 (UTC 4시간 경계 = KST 01·05·09·13·17·21시)."""
-        return bucket_start(now, 4 * 3600) - FOUR_HOURS
-
-    async def _swing_step(self, sym: str) -> None:
-        """방금 끝난 4시간봉을 아직 판단하지 않은 그림자 전략이 있으면 판단해 기록한다 (주문 없음)."""
-        if not self.swing or self._four_hour is None:
-            return
-        now = self.clock.now()
-        bar_start = self._last_closed_4h(now)
-        todo: list[SwingSlot] = []
-        for s in self.swing:
-            key = (s.strategy.id, sym)
-            if self._swing_done.get(key) == bar_start or now < self._swing_retry.get(key, now):
-                continue
-            try:
-                exists = self.store.decision_exists(s.strategy.id, sym, bar_start)
-            except Exception as e:
-                log.warning("swing decision lookup failed", extra=log_fields(symbol=sym, err=str(e)[:200]))
-                self._swing_retry[key] = now + SWING_WAIT
-                continue
-            if exists:  # 재시작 — 이 봉은 이미 기록했다
-                self._swing_done[key] = bar_start
-                continue
-            todo.append(s)
-        if not todo:
-            return
-        bars = await self._swing_bars(sym, bar_start)
-        closes = self._swing_closes(sym, bar_start, bars, todo, now)
-        if closes is None:
-            return
-        for s in todo:
-            self._swing_decide(s, sym, bar_start, closes, now)
-
-    async def _swing_bars(self, sym: str, bar_start: datetime) -> list[Bar] | None:
-        cached = self._swing_cache.get(sym)
-        if cached is not None and cached[0] == bar_start:
-            return cached[1]
-        assert self._four_hour is not None
-        need = max(s.strategy.need_bars for s in self.swing)
-        try:
-            bars = await self._four_hour(sym, need)
-        except Exception as e:
-            log.warning("4h candles failed", extra=log_fields(symbol=sym, err=str(e)[:200]))
-            return None
-        # 진행 중인 봉(방금 끝난 봉 뒤)은 버린다. 방금 끝난 봉이 아직 없으면 캐시하지 않는다
-        done = [b for b in bars if b.start_ts <= bar_start]
-        if done and done[-1].start_ts == bar_start:
-            self._swing_cache[sym] = (bar_start, done)
-        return done
-
-    def _swing_closes(
-        self, sym: str, bar_start: datetime, bars: list[Bar] | None, todo: list[SwingSlot], now: datetime
-    ) -> list[Decimal] | None:
-        def retry(after: timedelta) -> None:
-            for s in todo:
-                self._swing_retry[(s.strategy.id, sym)] = now + after
-
-        if not bars or bars[-1].start_ts != bar_start:
-            retry(SWING_WAIT)  # 받기 실패 또는 방금 끝난 봉이 아직 안 올라왔다
-            return None
-        need = max(s.strategy.need_bars for s in todo)
-        tail = bars[-need:]
-        gaps = [a.start_ts for a, b in itertools.pairwise(tail) if b.start_ts - a.start_ts != FOUR_HOURS]
-        if gaps:
-            # 4시간봉이 이어지지 않는다 — 판단하지 않고 다시 받는다
-            if (sym, bar_start) not in self._swing_gap_noted:
-                self._swing_gap_noted.add((sym, bar_start))
-                self._safe_risk_event(
-                    "DATA_GAP", {"four_hour": "4시간봉이 이어지지 않는다", "after": gaps[-1]}, symbol=sym
-                )
-            self._swing_cache.pop(sym, None)
-            retry(SWING_GAP_RETRY)
-            return None
-        return [b.close for b in tail]
-
-    def _swing_decide(
-        self, s: SwingSlot, sym: str, bar_start: datetime, closes: list[Decimal], now: datetime
-    ) -> None:
-        key = (s.strategy.id, sym)
-        t = s.strategy.target(closes)
-        delay = now - (bar_start + FOUR_HOURS)
-        inputs: dict[str, object] = {
-            **t.inputs,
-            "bar_start": bar_start,
-            "delay_minutes": int(delay.total_seconds() // 60),
-        }
-        action = "HOLD" if t.weight is not None and t.weight > 0 else "WAIT"
-        try:
-            did = self.store.insert_decision(
-                ts=now,
-                strategy_id=s.strategy.id,
-                symbol=sym,
-                bar_ts=bar_start,
-                action=action,
-                reason=t.reason[:255],
-                inputs=inputs,
-                detail={"shadow": True},
-            )
-            self.store.update_decision_risk(did, "SHADOW", "그림자 전략 — 4시간 목표 비중만 기록", None)
-        except Exception as e:
-            self._db_failed("swing decision", e)
-            self._swing_retry[key] = now + SWING_WAIT
-            return
-        self.stats["decisions"] += 1
-        self._swing_done[key] = bar_start
-
-    async def _weekly_step(self, sym: str) -> None:
-        """이번 주 판단이 안 끝난 주간 전략이 있으면 판단하고, 주문 전략이면 종목 칸을 목표 비중에 맞춘다."""
-        if not self.weekly or self._daily is None:
-            return
-        now = self.clock.now()
-        monday = week_monday(trade_date(now))
-        todo = [
-            w
-            for w in self.weekly
-            if self._weekly_done.get((w.strategy.id, sym)) != monday
-            and now >= self._weekly_retry.get((w.strategy.id, sym), now)
-        ]
-        if not todo:
-            return
-        bars = await self._daily_bars(sym, monday)
-        if bars is None:
-            for w in todo:
-                self._weekly_retry[(w.strategy.id, sym)] = now + WEEKLY_RETRY
-            return
-        for w in todo:
-            await self._weekly_decide(w, sym, monday, bars)
-
-    async def _daily_bars(self, sym: str, monday: date) -> list[Bar] | None:
-        cached = self._daily_cache.get(sym)
-        if cached is not None and cached[0] == monday:
-            return cached[1]
-        assert self._daily is not None
-        need = max(w.strategy.need_days for w in self.weekly)
-        try:
-            bars = await self._daily(sym, need)
-        except Exception as e:
-            log.warning("daily candles failed", extra=log_fields(symbol=sym, err=str(e)[:200]))
-            return None
-        # 판단일 봉이 아직 없으면(백엔드 지연) 캐시하지 않고 다음에 다시 받는다
-        if any(b.start_ts == day_start(decision_day(monday)) for b in bars):
-            self._daily_cache[sym] = (monday, bars)
-        return bars
-
-    async def _weekly_decide(self, w: WeeklySlot, sym: str, monday: date, bars: list[Bar]) -> None:
-        strategy = w.strategy
-        key = (strategy.id, sym)
-        now = self.clock.now()
-        signal_ts = day_start(monday)
-        delay = now - signal_ts
-        closes, why = daily_closes(bars, monday, strategy.need_days)
-        if closes is None:
-            # 일봉이 이어지지 않거나 판단일 봉이 없다 — 판단·주문하지 않고 다시 받는다
-            if (sym, monday) not in self._daily_gap_noted:
-                self._daily_gap_noted.add((sym, monday))
-                self._safe_risk_event("DATA_GAP", {"daily": why, "week": monday.isoformat()}, symbol=sym)
-            self._daily_cache.pop(sym, None)
-            self._weekly_retry[key] = now + WEEKLY_RETRY
-            return
-        t = strategy.target(closes)
-        inputs: dict[str, object] = {
-            **t.inputs,
-            "decision_day": decision_day(monday).isoformat(),
-            "week": monday.isoformat(),
-            "delay_minutes": int(delay.total_seconds() // 60),
-            "late": delay > WEEKLY_LATE,
-        }
-        bar_ts = day_start(decision_day(monday))
-        detail = {"shadow": w.shadow}
-        if w.shadow or t.weight is None:
-            action = "WAIT" if t.weight is None else "HOLD"
-            try:
-                did = self.store.insert_decision(
-                    ts=now,
-                    strategy_id=strategy.id,
-                    symbol=sym,
-                    bar_ts=bar_ts,
-                    action=action,
-                    reason=t.reason[:255],
-                    inputs=inputs,
-                    detail=detail,
-                )
-                if w.shadow:
-                    self.store.update_decision_risk(did, "SHADOW", "그림자 전략 — 목표 비중만 기록", None)
-            except Exception as e:
-                self._db_failed("weekly decision", e)
-                self._weekly_retry[key] = now + WEEKLY_RETRY
-                return
-            self.stats["decisions"] += 1
-            self._weekly_done[key] = monday
-            return
-
-        # ── 주문 전략: 종목 칸을 목표 비중에 맞춘다 ──
-        q = self.quotes.get(sym)
-        try:
-            bal = self.store.load_balance(self.account_id)
-            opens = [o for o in self.store.list_open_orders(self.account_id) if o.symbol == sym]
-        except Exception as e:
-            self._db_failed("weekly balance", e)
-            self._weekly_retry[key] = now + WEEKLY_RETRY
-            return
-        eq = equity(bal, self.quotes)
-        if q is None or eq is None or opens:
-            # 시세·평가금액이 아직 없거나 이 종목 미체결 주문이 있다 — 기다렸다 다시
-            self._weekly_retry[key] = now + WEEKLY_RETRY
-            return
-        lim = self.risk.limits
-        slip = lim.slippage_bps / Decimal(10000)
-        p = plan(
-            target=t.weight,
-            held=bal.qty(sym),
-            price=q.price,
-            buy_ref=(q.ask or q.price) * (1 + slip),
-            equity=eq,
-            allocation=Decimal(1) / len(self.cfg.symbols),
-            commission_buy=lim.commission_rate_buy,
-            band=BAND,
-        )
-        inputs.update(
-            current_weight=p.current_weight.quantize(Decimal("0.0001")),
-            slot_value=p.slot_value.quantize(Decimal("0.0001")),
-            equity=eq,
-            price=q.price,
-        )
-        try:
-            did = self.store.insert_decision(
-                ts=now,
-                strategy_id=strategy.id,
-                symbol=sym,
-                bar_ts=bar_ts,
-                action=p.action,
-                reason=f"{t.reason}; {p.reason}"[:255],
-                inputs={**inputs, "signal_qty": p.qty},
-                detail=detail,
-            )
-        except Exception as e:
-            # 판단 기록이 없으면 주문하지 않는다
-            self._db_failed("weekly decision", e)
-            self._weekly_retry[key] = now + WEEKLY_RETRY
-            return
-        self.stats["decisions"] += 1
-        if p.action == "HOLD" or p.qty is None:
-            self._weekly_done[key] = monday
-            return
-        if p.action == "BUY" and self.controls is not None and not self.controls.enabled(strategy.id):
-            # 꺼진 전략은 신규 매수만 안 한다 — 켜지면 이번 주 안에 다시 본다
-            try:
-                self.store.update_decision_risk(
-                    did, "STRATEGY_OFF", "전략이 꺼져 있다 — 신규 매수 안 함", None
-                )
-            except Exception as e:
-                self._db_failed("strategy off note", e)
-            self._weekly_retry[key] = now + WEEKLY_RETRY
-            return
-        outcome = await self._submit(
-            OrderIntent(
-                strategy_id=strategy.id,
-                symbol=sym,
-                side=Side.BUY if p.action == "BUY" else Side.SELL,
-                qty=p.qty,
-                signal_ts=signal_ts,
-                rebalance=True,
-            ),
-            did,
-            p.action,
-        )
-        if outcome in ("SENT", "DUPLICATE", "BROKER_REJECTED", "BROKER_ERROR"):
-            # 주문 기록이 생겼다 — 같은 주문 ID 로는 다시 나가지 않으므로 이번 주는 끝
-            self._weekly_done[key] = monday
-        else:
-            self._weekly_retry[key] = now + WEEKLY_RETRY
-
-    # ── 규칙 청산 (손절·목표가) ───────────────────────────────────────────
+    # ── 규칙 청산 (손절·목표가·장 마감) ───────────────────────────────────
 
     async def _rule_exits(self, q: Quote) -> None:
         sym = q.symbol
         held = self.positions.get(sym, ZERO)
         if held <= 0 or sym in self.exits.pending:
             return
-        if held * q.price < MIN_ORDER_VALUE:
-            return  # 먼지 잔량 — 최소 주문 금액 미만이라 거래소에서 팔 수 없다 (위험 관리도 거부한다)
         reason = None
         strategy_id = RISK_EXIT_ID
         p = self.protect.get(sym)
@@ -897,6 +635,10 @@ class Engine:
             reason = f"손절가 {p.stop} 도달 ({q.price})"
         elif p is not None and p.take is not None and q.price >= p.take:
             reason = f"목표가 {p.take} 도달 ({q.price})"
+        elif self.cfg.eod_exit is not None:
+            k = to_kst(q.ts)
+            if k.weekday() < 5 and k.time() >= self.cfg.eod_exit:
+                reason, strategy_id = f"장 마감 전 청산 ({self.cfg.eod_exit:%H:%M})", EOD_EXIT_ID
         if reason is None:
             return
 
@@ -1003,7 +745,17 @@ class Engine:
                 self._db_failed("ping", e)
             await self._poll_killswitch()
             self._poll_controls()
+            await self._refresh_universe()
+            self._maybe_breadth()
             self._heartbeat()
+
+    def _maybe_breadth(self) -> None:
+        """장 마감 뒤 하루 한 번 시장 폭을 기록한다 — 몇 분 걸리므로 감시 루프를 막지 않게 따로 띄운다. 실패는 기록기 안에서 끝난다."""
+        if self.breadth is None:
+            return
+        now = self.clock.now()
+        if self.breadth.due(now):
+            self._breadth_task = asyncio.create_task(self.breadth.run(now), name="breadth")
 
     async def _poll_killswitch(self) -> None:
         self.killswitch.refresh()
@@ -1056,7 +808,9 @@ class Engine:
         """검증을 통과한 새 설정을 다음 판단·체결부터 적용한다."""
         assert self.controls is not None
         s = change.settings
-        self.risk.limits = risk_limits(s)
+        self.risk.limits = risk_limits(s)  # 진입 마감(entry_cutoff) 포함
+        if self.cfg.eod_exit != s.eod_exit:
+            self.cfg = replace(self.cfg, eod_exit=s.eod_exit)
         if isinstance(self.broker, PaperBroker):
             self.broker.update_costs(fee_schedule(s), s.slippage_bps, s.participation_rate)
         for slot in self.strategies:
@@ -1066,7 +820,6 @@ class Engine:
 
     def _heartbeat(self) -> None:
         now = self.clock.now()
-        slots: list[StrategySlot | WeeklySlot] = [*self.strategies, *self.weekly]
         value: dict[str, object] = {
             "at": now.isoformat(),
             "started_at": self.started_at.isoformat() if self.started_at else None,
@@ -1081,7 +834,7 @@ class Engine:
                     "shadow": slot.shadow,
                     "enabled": self.controls.enabled(slot.strategy.id) if self.controls else True,
                 }
-                for slot in slots
+                for slot in self.strategies
             },
             "stats": dict(self.stats),
         }

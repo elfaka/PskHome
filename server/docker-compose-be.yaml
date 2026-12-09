@@ -44,8 +44,7 @@ services:
       TRADER_TOTP_SECRET: ${TRADER_TOTP_SECRET}
       # 자동매매 대시보드: 엔진 DB 를 읽기 전용 계정(trader_web, trader/db/create_users.sql)으로 조회한다.
       # 비밀번호에 @ : / ? # 가 있으면 퍼센트 인코딩한 값을 시크릿에 넣는다. 비어 있으면 대시보드만 503
-      # 코인 엔진 DB trader_crypto (P5, trader/db/create_crypto_db.sql). 주식 시절 DB trader 는 보존만 한다
-      TRADER_DATABASE_URL: mysql://trader_web:${TRADER_WEB_DB_PASSWORD}@pskhome-db-1:3306/trader_crypto
+      TRADER_DATABASE_URL: mysql://trader_web:${TRADER_WEB_DB_PASSWORD}@pskhome-db-1:3306/trader
       TRADER_ACCOUNT_NAME: paper-default
     ports:
       - 8080:8080

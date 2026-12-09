@@ -15,55 +15,36 @@ export interface StrategyMeta {
 }
 
 export const STRATEGY_META: Record<string, StrategyMeta> = {
-  c2_momentum: {
-    label: "C2 28일 모멘텀",
-    kind: "전략",
-    summary: "매주 월요일, 28일 전보다 올랐으면 보유하고 아니면 현금으로",
-    description:
-      "일요일 일봉 종가가 28일 전 종가보다 높으면 목표 비중 100%, 아니면 0% 로 정하고 월요일 09:00(KST) 이후 종목 칸(총자산 ÷ 종목 수)을 그 비중에 맞춥니다. " +
-      "지금 비중과 10%p 이상 차이 날 때만 사고팝니다. 손절·목표가가 없어 최대 낙폭 −50~−60% 를 감수하는 전략입니다 (검증 K-0 통과).",
-  },
-  c1_trend: {
-    label: "C1 200일 추세",
-    kind: "전략",
-    summary: "종가가 200일 이동평균 위면 보유 — 기록만 (그림자)",
-    description: "주문하지 않고 매주 목표 비중만 기록합니다. 검증(K-0)에서 ETH 기준을 넘지 못해 비교용으로 둡니다.",
-  },
-  c3_vol: {
-    label: "C3 변동성 타깃",
-    kind: "전략",
-    summary: "변동성이 크면 비중을 50% 까지 줄인다 — 기록만 (그림자)",
-    description:
-      "최근 20일 변동성이 1년 평균보다 크면 그만큼 비중을 줄입니다 (50~100%). 주문하지 않고 매주 목표 비중만 기록합니다. 검증(K-0)에서 낙폭 기준을 넘지 못했습니다.",
-  },
-  t2_ema4h: {
-    label: "T2 4시간 추세",
-    kind: "전략",
-    summary: "4시간봉 EMA20 이 EMA60 위면 보유 — 기록만 (그림자)",
-    description:
-      "4시간봉(KST 01·05·09·13·17·21시)이 끝날 때마다 종가 20봉 지수평균이 60봉 지수평균보다 높으면 목표 100%, 아니면 0% 를 기록합니다. " +
-      "주문하지 않습니다. 검증(W-1)에서 C2 와 반반 섞으면 낙폭이 줄어 합격했고, 실제 판단이 검증 코드와 같은지 4주 이상 확인한 뒤 주문 여부를 정합니다.",
-  },
   ma_cross: {
     label: "이동평균 교차",
     kind: "전략",
     summary: "짧은 이동평균이 긴 이동평균을 위로 뚫으면 사고, 아래로 뚫으면 판다",
     description:
       "1분봉 종가의 짧은 이동평균이 긴 이동평균을 아래에서 위로 넘으면(골든크로스) 매수, 위에서 아래로 내려가면(데드크로스) 보유분을 매도합니다. " +
-      "코인 전환 뒤에는 엔진 흐름을 시험하는 용도로만 남아 있습니다 (운영 전략 아님).",
+      "추세가 바뀌는 순간을 잡는 단순한 규칙이라 횡보장에서는 신호가 잦고 손실이 날 수 있습니다.",
+  },
+  intraday_score: {
+    label: "장중 점수",
+    kind: "전략",
+    summary: "가격·수급·시장·뉴스를 100점으로 매겨 80점 이상이면 산다",
+    description:
+      "가격(기술 지표 30점)·맥락(수급 25·코스피 20·VIX 15)·이슈(뉴스·공시 10점)를 합쳐 100점 만점으로 매깁니다. " +
+      "80점 이상이고 VWAP 위·거래량 1.5배 이상이면 매수, 30점 이하로 떨어지면 청산합니다. 65점 이상은 매수 관찰입니다.",
   },
   risk_exit: {
     label: "손절·목표가 청산",
     kind: "규칙",
     summary: "위험 관리가 정한 손절가·목표가에 닿으면 바로 판다",
     description:
-      "1분봉 신호 전략으로 매수할 때 위험 관리가 ATR(1분봉 평균 변동폭)로 손절가·목표가를 정해 둡니다. 시세가 어느 한쪽에 닿으면 전략과 상관없이 시장가로 청산합니다. " +
-      "주간 리밸런싱(C2) 매수에는 손절·목표가가 없습니다.",
+      "매수할 때 위험 관리가 ATR(1분봉 평균 변동폭)로 손절가·목표가를 정해 둡니다. 시세가 어느 한쪽에 닿으면 전략과 상관없이 시장가로 청산합니다.",
+  },
+  eod_exit: {
+    label: "장마감 청산",
+    kind: "규칙",
+    summary: "정해진 시각에 보유분을 모두 판다",
+    description: "장 마감 전 설정한 시각(기본 15:15)이 되면 다음 날로 넘기지 않도록 보유분을 모두 시장가로 청산합니다.",
   },
 };
-
-/** 주간 목표 비중 전략 (엔진 strategy/weekly.py) */
-export const WEEKLY_STRATEGY_IDS = ["c2_momentum", "c1_trend", "c3_vol"] as const;
 
 export function strategyLabel(id: string | null | undefined): string {
   if (!id) return "—";
@@ -112,11 +93,10 @@ export const REJECT_TEXT: Record<string, string> = {
   INSUFFICIENT_CASH: "현금 부족",
   INSUFFICIENT_POSITION: "매도 수량 부족",
   NO_STOP: "손절가 계산 불가 (ATR 없음)",
-  MAX_SYMBOL_WEIGHT: "종목 비중 한도",
-  MAX_TOTAL_WEIGHT: "전체 비중 한도",
-  NO_WEIGHT_LIMIT: "비중 한도 미설정",
-  NO_EQUITY: "평가금액 없음",
-  BELOW_MIN_ORDER: "최소 주문 금액(5,000원) 미만",
+  NEAR_UPPER_LIMIT: "상한가 근접",
+  NO_PRICE_LIMIT: "상·하한가 정보 없음",
+  ENTRY_CUTOFF: "신규 진입 마감 이후",
+  MARKET_CLOSED: "장 시간 외",
   STALE_QUOTE: "오래된 시세",
   NO_QUOTE: "시세 없음",
   NO_DAY_BASELINE: "오늘 기준 평가금액 없음",
@@ -173,12 +153,12 @@ export function reasonKo(reason: string | null | undefined): string {
 // ── 활동 종류 ────────────────────────────────────────────────────────────────
 
 export const CATEGORY_LABEL: Record<string, string> = {
-  decision: "판단",
   trade: "체결",
   order: "주문",
   risk: "위험 관리",
   control: "조작",
   settings: "설정",
+  universe: "종목",
   system: "시스템",
   data: "데이터",
 };
@@ -193,4 +173,4 @@ export function actorLabel(by: string | null | undefined): string | null {
   return by;
 }
 
-export const HORIZON_LABEL: Record<string, string> = { "5m": "5분 뒤", "15m": "15분 뒤", "30m": "30분 뒤", "60m": "60분 뒤" };
+export const HORIZON_LABEL: Record<string, string> = { "5m": "5분 뒤", "15m": "15분 뒤", "30m": "30분 뒤", close: "장마감" };

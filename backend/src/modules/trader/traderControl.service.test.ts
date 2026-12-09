@@ -37,53 +37,32 @@ vi.mock("./traderDb.js", async () => {
 const svc = await import("./traderControl.service.js");
 
 const BASE = {
-  commission_rate_buy: "0.0005",
-  commission_rate_sell: "0.0005",
-  sell_tax_rate: "0",
+  commission_rate_buy: "0.00015",
+  commission_rate_sell: "0.00015",
+  sell_tax_rate: "0.002",
   fee_rounding: "down",
   slippage_bps: "5",
   participation_rate: "0.1",
   strategy_order_value: "2000000",
-  risk_max_order_value: "6000000",
-  risk_max_position_value: "6000000",
+  risk_max_order_value: "2500000",
+  risk_max_position_value: "5000000",
   risk_daily_loss_limit: "300000",
   risk_atr_stop_mult: "1.5",
   risk_atr_take_mult: "3",
   risk_min_risk_reward: "1.5",
   risk_max_spread_bps: "30",
+  entry_cutoff: "15:00:00",
+  eod_exit: "15:15:00",
+  universe_mode: "fixed",
+  universe_max_symbols: "10",
+  universe_pinned: null,
   risk_max_open_positions: null,
-  risk_max_symbol_weight: "0.5",
-  risk_max_total_weight: "1",
 };
 
-/** 엔진 control.TUNABLE (trader/src/trader/control.py) — 순서까지 같게 둔다 */
-const ENGINE_TUNABLE = [
-  "commission_rate_buy",
-  "commission_rate_sell",
-  "sell_tax_rate",
-  "fee_rounding",
-  "slippage_bps",
-  "participation_rate",
-  "strategy_order_value",
-  "risk_max_order_value",
-  "risk_max_position_value",
-  "risk_daily_loss_limit",
-  "risk_atr_stop_mult",
-  "risk_atr_take_mult",
-  "risk_min_risk_reward",
-  "risk_max_spread_bps",
-  "risk_max_open_positions",
-  "risk_max_symbol_weight",
-  "risk_max_total_weight",
-];
-
 const INFO = {
-  strategies: [
-    { id: "c2_momentum", shadow: false },
-    { id: "c1_trend", shadow: true },
-    { id: "c3_vol", shadow: true },
-  ],
-  symbols: ["KRW-BTC", "KRW-ETH"],
+  strategies: [{ id: "ma_cross", shadow: false }, { id: "intraday_score", shadow: true }],
+  market_open: "09:00:00",
+  market_close: "15:20:00",
 };
 
 beforeEach(() => {
@@ -116,41 +95,45 @@ describe("decimal helpers", () => {
 });
 
 describe("validateSettings", () => {
-  it("keeps the same keys as the engine's TUNABLE", () => {
-    expect(svc.TUNABLE_KEYS).toEqual(ENGINE_TUNABLE);
-  });
+  const HOURS = { open: "09:00:00", close: "15:20:00" };
 
   it("merges changes onto the current values and normalizes", () => {
-    const next = svc.validateSettings({ slippage_bps: "05.50", risk_max_symbol_weight: "0.60" }, BASE);
-    expect(next).toEqual({ ...BASE, slippage_bps: "5.5", risk_max_symbol_weight: "0.6" });
+    const next = svc.validateSettings({ slippage_bps: "05.50", entry_cutoff: "14:30", eod_exit: null }, BASE, HOURS);
+    expect(next).toEqual({ ...BASE, slippage_bps: "5.5", entry_cutoff: "14:30:00", eod_exit: null });
     expect(svc.diffSettings(BASE, next)).toEqual({
       slippage_bps: ["5", "5.5"],
-      risk_max_symbol_weight: ["0.5", "0.6"],
+      entry_cutoff: ["15:00:00", "14:30:00"],
+      eod_exit: ["15:15:00", null],
     });
     // 같은 값(표기만 다른 것)은 바뀐 것으로 보지 않는다
-    expect(svc.diffSettings(BASE, svc.validateSettings({ slippage_bps: "5.000" }, BASE))).toEqual({});
+    expect(svc.diffSettings(BASE, svc.validateSettings({ slippage_bps: "5.000" }, BASE, HOURS))).toEqual({});
   });
 
-  it("drops old stock-era keys that the engine no longer knows", () => {
-    const old = { ...BASE, entry_cutoff: "15:00:00", eod_exit: "15:15:00", universe_mode: "fixed" };
-    const next = svc.validateSettings({}, old);
-    expect(Object.keys(next)).toEqual(ENGINE_TUNABLE);
-    expect(() => svc.validateSettings({ eod_exit: "15:15" }, BASE)).toThrowError(/바꿀 수 없는/);
-  });
-
-  it("checks the rebalance weight limits", () => {
-    expect(svc.validateSettings({ risk_max_open_positions: "3" }, BASE)).toMatchObject({ risk_max_open_positions: "3" });
-    expect(svc.validateSettings({ risk_max_open_positions: null }, BASE)).toMatchObject({ risk_max_open_positions: null });
+  it("validates the symbol selection settings", () => {
+    const next = svc.validateSettings(
+      { universe_mode: "auto", universe_max_symbols: "05", universe_pinned: " 005930, 000660,005930 ", risk_max_open_positions: "3" },
+      BASE,
+      { ...HOURS, feed: "stocksim" }
+    );
+    expect(next).toMatchObject({ universe_mode: "auto", universe_max_symbols: "5", universe_pinned: "005930,000660", risk_max_open_positions: "3" });
+    // 비우면 없음·제한 없음
+    expect(svc.validateSettings({ universe_pinned: "", risk_max_open_positions: null }, next, HOURS)).toMatchObject({
+      universe_pinned: null,
+      risk_max_open_positions: null,
+    });
     const bad: Record<string, unknown>[] = [
-      { risk_max_symbol_weight: "0" },
-      { risk_max_symbol_weight: "1.01" },
-      { risk_max_symbol_weight: null }, // 필수
-      { risk_max_total_weight: "0.4" }, // 종목별(0.5) > 전체
-      { risk_max_total_weight: "2" },
+      { universe_mode: "random" },
+      { universe_max_symbols: "0" },
+      { universe_max_symbols: "11" },
+      { universe_max_symbols: null },
+      { universe_max_symbols: "1", universe_pinned: "005930,000660" }, // 항상 포함 > 최대
+      { universe_pinned: "0059;30" },
       { risk_max_open_positions: "0" },
       { risk_max_open_positions: "2.5" },
     ];
-    for (const v of bad) expect(() => svc.validateSettings(v, BASE), JSON.stringify(v)).toThrowError();
+    for (const v of bad) expect(() => svc.validateSettings(v, BASE, HOURS), JSON.stringify(v)).toThrowError();
+    // 자동 선정은 실시세(stocksim)에서만
+    expect(() => svc.validateSettings({ universe_mode: "auto" }, BASE, { ...HOURS, feed: "synthetic" })).toThrowError(/stocksim/);
   });
 
   it("rejects unknown keys, bad formats, ranges and broken relations", () => {
@@ -166,12 +149,17 @@ describe("validateSettings", () => {
       { fee_rounding: "up" },
       { slippage_bps: "1000" },
       { slippage_bps: 5 },
-      { strategy_order_value: "7000000" }, // > 1회 주문 한도 600만
-      { risk_max_order_value: "7000000" }, // > 종목 보유 한도 600만
+      { strategy_order_value: "3000000" }, // > 1회 주문 한도 250만
+      { risk_max_order_value: "6000000" }, // > 종목 보유 한도 500만
       { risk_max_position_value: "1000000" }, // < 1회 주문 한도
+      { entry_cutoff: "3pm" },
+      { entry_cutoff: "9:05" },
+      { entry_cutoff: "08:30" }, // 장 시작 전
+      { eod_exit: "15:25" }, // 장 마감(15:20) 뒤
+      { entry_cutoff: "15:10", eod_exit: "15:05" }, // 진입 마감이 청산보다 늦다
     ];
     for (const v of bad) {
-      expect(() => svc.validateSettings(v, BASE), JSON.stringify(v)).toThrowError();
+      expect(() => svc.validateSettings(v, BASE, HOURS), JSON.stringify(v)).toThrowError();
     }
   });
 });
@@ -192,11 +180,11 @@ describe("control actions", () => {
   });
 
   it("strategy switch bumps the version and keeps other strategies", async () => {
-    db.state.strategy_switches = { version: 4, values: { c1_trend: false } };
-    await svc.setStrategy("c2_momentum", false, "web:owner");
+    db.state.strategy_switches = { version: 4, values: { intraday_score: false } };
+    await svc.setStrategy("ma_cross", false, "web:owner");
     expect(writtenState("strategy_switches")).toMatchObject({
       version: 5,
-      values: { c1_trend: false, c2_momentum: false },
+      values: { intraday_score: false, ma_cross: false },
       by: "web:owner",
     });
     expect(auditKinds()).toEqual(["STRATEGY_OFF"]);
@@ -204,20 +192,20 @@ describe("control actions", () => {
   });
 
   it("settings update saves the full values as the next version with the previous kept", async () => {
-    const r = await svc.updateSettings({ risk_min_risk_reward: "1.2", risk_max_open_positions: "2" }, "web:owner");
+    const r = await svc.updateSettings({ risk_min_risk_reward: "1.2", eod_exit: null }, "web:owner");
     expect(r.version).toBe(2);
     const doc = writtenState("settings");
     expect(doc).toMatchObject({
       version: 2,
       by: "web:owner",
-      values: { ...BASE, risk_min_risk_reward: "1.2", risk_max_open_positions: "2" },
+      values: { ...BASE, risk_min_risk_reward: "1.2", eod_exit: null },
       previous: { version: 1, values: BASE },
     });
     expect(auditKinds()).toEqual(["SETTINGS_CHANGE"]);
     const audit = db.writes.find((w) => w.sql.startsWith("INSERT INTO risk_events"))!;
     expect(JSON.parse(String(audit.params[1])).diff).toEqual({
       risk_min_risk_reward: ["1.5", "1.2"],
-      risk_max_open_positions: [null, "2"],
+      eod_exit: ["15:15:00", null],
     });
   });
 
@@ -229,23 +217,16 @@ describe("control actions", () => {
   });
 
   it("fills keys missing from an older DB doc with the engine's applied values", async () => {
-    // 주식 시절 DB 설정: 비중 한도가 없고 예전 키(eod_exit)가 남아 있다
-    const { risk_max_symbol_weight: _s, risk_max_total_weight: _t, ...rest } = BASE;
-    db.state.settings = { version: 1, values: { ...rest, eod_exit: "15:15:00" }, previous: null };
+    const { universe_mode: _m, universe_max_symbols: _x, universe_pinned: _p, risk_max_open_positions: _r, ...old } = BASE;
+    db.state.settings = { version: 1, values: old, previous: null };
     await svc.updateSettings({ risk_max_open_positions: "3" }, "web:owner");
-    const doc = writtenState("settings");
-    expect(doc).toMatchObject({ version: 2, values: { ...BASE, risk_max_open_positions: "3" } });
-    expect(Object.keys(doc.values as object)).not.toContain("eod_exit");
+    expect(writtenState("settings")).toMatchObject({ version: 2, values: { ...BASE, risk_max_open_positions: "3" } });
   });
 
-  it("revert drops old keys from the previous values", async () => {
-    db.state.settings = {
-      version: 3,
-      values: { ...BASE, slippage_bps: "9" },
-      previous: { version: 2, values: { ...BASE, eod_exit: "15:15:00" } },
-    };
-    const r = await svc.revertSettings("web:owner");
-    expect(r).toMatchObject({ version: 4, restored: 2, values: BASE });
+  it("uses the engine's market hours for the time range", async () => {
+    await expect(svc.updateSettings({ eod_exit: "15:25" }, "web:owner")).rejects.toMatchObject({ code: "INVALID_SETTINGS" });
+    db.state.settings_effective = { effective: BASE, info: { ...INFO, market_close: "15:30:00" } };
+    await expect(svc.updateSettings({ eod_exit: "15:25" }, "web:owner")).resolves.toMatchObject({ version: 2 });
   });
 
   it("revert restores the previous values as a new version", async () => {
@@ -269,7 +250,7 @@ describe("control actions", () => {
     db.state.killswitch = { halted: true };
     await svc.halt("x", "web:owner");
     await svc.resume("web:owner", "");
-    await svc.setStrategy("c1_trend", true, "web:owner");
+    await svc.setStrategy("intraday_score", true, "web:owner");
     await svc.updateSettings({ slippage_bps: "6" }, "web:owner");
     for (const w of db.writes) {
       expect(w.sql).toMatch(/^INSERT INTO (engine_state|risk_events) /);

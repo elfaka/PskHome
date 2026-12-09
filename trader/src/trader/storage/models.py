@@ -1,7 +1,7 @@
 """MySQL 테이블 정의 (SQLAlchemy Core).
 
 규칙
-- 금액·가격: DECIMAL(20,4), 수량: DECIMAL(28,8) (코인 소수 8자리, 0003)
+- 금액·가격: DECIMAL(20,4), 수량: DECIMAL(20,6)
 - 시각: DATETIME(6), UTC (tz 정보 없이 저장)
 - 주문의 client_order_id 는 UNIQUE — 같은 신호로 두 번 주문하지 못한다
 - 체결의 exec_id 는 UNIQUE — 같은 체결을 두 번 반영하지 못한다
@@ -34,7 +34,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.mysql import DATETIME
 
 # 엔진이 기대하는 마이그레이션 버전. 새 마이그레이션을 추가하면 함께 올린다 (테스트가 head 와 비교한다)
-SCHEMA_REVISION = "0003"
+SCHEMA_REVISION = "0002"
 
 metadata = MetaData(
     naming_convention={
@@ -51,8 +51,7 @@ def Amount() -> Numeric[Decimal]:
 
 
 def Qty() -> Numeric[Decimal]:
-    # 코인 수량 소수 8자리 (마이그레이션 0003)
-    return Numeric(28, 8, asdecimal=True)
+    return Numeric(20, 6, asdecimal=True)
 
 
 def Ts() -> DATETIME:

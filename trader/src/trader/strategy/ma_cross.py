@@ -12,8 +12,7 @@ from collections import deque
 from decimal import Decimal
 
 from trader.domain import Bar
-from trader.market import MIN_ORDER_VALUE, floor_qty
-from trader.money import AMOUNT_PLACES, ZERO
+from trader.money import AMOUNT_PLACES, ZERO, floor_shares
 from trader.strategy.base import Decision, MarketView, PortfolioView
 
 
@@ -66,9 +65,9 @@ class MovingAverageCross:
         if prev <= 0 < diff:
             if view.position_qty + view.open_buy_qty > 0:
                 return Decision("HOLD", "golden cross but already holding", inputs=inputs)
-            qty = floor_qty(self.order_value / bar.close)
-            if qty <= 0 or qty * bar.close < MIN_ORDER_VALUE:
-                return Decision("HOLD", "golden cross but order value below exchange minimum", inputs=inputs)
+            qty = floor_shares(self.order_value / bar.close)
+            if qty < 1:
+                return Decision("HOLD", "golden cross but order value < 1 share", inputs=inputs)
             return Decision("BUY", "golden cross", qty=qty, inputs=inputs)
 
         if prev >= 0 > diff:

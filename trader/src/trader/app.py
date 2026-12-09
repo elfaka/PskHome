@@ -10,25 +10,27 @@ from typing import Any
 from sqlalchemy import Engine as DbEngine
 from sqlalchemy import text
 
+from trader.breadth import BreadthRecorder
 from trader.broker.paper import PaperBroker
 from trader.clock import Clock, SimClock, SystemClock
 from trader.config import BootSettings, Settings
 from trader.control import RuntimeControls, fee_schedule, resolve_settings, risk_limits, static_info
 from trader.domain import Bar
-from trader.engine import Engine, EngineConfig, StrategySlot, SwingSlot, WeeklySlot
-from trader.marketdata.backend_client import BackendClient, dec, parse_ts
+from trader.engine import Engine, EngineConfig, StrategySlot
 from trader.marketdata.base import MarketDataFeed
+from trader.marketdata.context import StockSimContextProvider
 from trader.marketdata.csv_replay import CsvReplayFeed
+from trader.marketdata.stocksim_client import StockSimClient, dec, parse_ts
+from trader.marketdata.stocksim_feed import StockSimFeed
 from trader.marketdata.synthetic import SyntheticFeed
-from trader.marketdata.upbit_feed import UpbitFeed
 from trader.risk.manager import RiskManager
 from trader.storage.db import InstanceLock, create_db_engine
 from trader.storage.models import SCHEMA_REVISION
 from trader.storage.store import SqlTradingStore
 from trader.strategy.base import Strategy
+from trader.strategy.intraday_score import IntradayScore
 from trader.strategy.ma_cross import MovingAverageCross
-from trader.strategy.swing import SWING
-from trader.strategy.weekly import WEEKLY
+from trader.universe import UniverseController, UniverseSelector
 
 log = logging.getLogger(__name__)
 
@@ -49,12 +51,19 @@ def check_schema(db: DbEngine) -> None:
         )
 
 
-def build_feed(s: Settings, clock: Clock) -> MarketDataFeed:
-    if s.feed == "upbit":
-        return UpbitFeed(
-            client=BackendClient(s.backend_base_url),
-            symbols=list(s.symbols),
-            poll_seconds=float(s.upbit_poll_seconds),
+def stocksim_client(s: Settings) -> StockSimClient:
+    return StockSimClient(s.stocksim_base_url)
+
+
+def build_feed(s: Settings, clock: Clock, symbols: list[str] | None = None) -> MarketDataFeed:
+    if s.feed == "stocksim":
+        return StockSimFeed(
+            client=stocksim_client(s),
+            symbols=symbols if symbols is not None else s.symbols,
+            clock=clock,
+            poll_seconds=float(s.stocksim_poll_seconds),
+            poll_start=s.stocksim_poll_start,
+            poll_end=s.stocksim_poll_end,
         )
     if s.feed == "csv":
         assert s.feed_csv_path is not None
@@ -65,6 +74,8 @@ def build_feed(s: Settings, clock: Clock) -> MarketDataFeed:
         start_price=s.synthetic_start_price,
         tick_size=s.synthetic_tick_size,
         tick_seconds=s.synthetic_tick_seconds,
+        market_open=s.market_open,
+        market_close=s.market_close,
         pace=s.pace,
         clock=clock,
         days=s.synthetic_days,
@@ -72,67 +83,11 @@ def build_feed(s: Settings, clock: Clock) -> MarketDataFeed:
 
 
 def build_strategies(s: Settings) -> list[StrategySlot]:
-    """1분봉 판단 전략 (ma_cross — 엔진 통합 테스트용)."""
     made: dict[str, Strategy] = {
         "ma_cross": MovingAverageCross(s.strategy_fast, s.strategy_slow, s.strategy_order_value),
+        "intraday_score": IntradayScore(s.strategy_order_value),
     }
-    return [StrategySlot(made[n], shadow=n in s.shadow_strategies) for n in s.strategies if n in made]
-
-
-def build_weekly(s: Settings) -> list[WeeklySlot]:
-    """주간 목표 비중 전략 (c2_momentum 주문, c1_trend·c3_vol 그림자)."""
-    return [WeeklySlot(WEEKLY[n](), shadow=n in s.shadow_strategies) for n in s.strategies if n in WEEKLY]
-
-
-def build_swing(s: Settings) -> list[SwingSlot]:
-    """4시간봉 목표 비중 전략 (t2_ema4h) — 그림자로만 (Settings 가 주문 지정을 거부한다)."""
-    return [SwingSlot(SWING[n]()) for n in s.strategies if n in SWING]
-
-
-async def fetch_4h(client: BackendClient, sym: str, need: int, *, max_pages: int = 5) -> list[Bar]:
-    """백엔드 4시간봉(업비트 unit=240)을 need 개 이상 모일 때까지 과거로 이어 받는다 (오래된 것부터, 진행 중인 봉 포함)."""
-    by_start: dict[datetime, Bar] = {}
-    to: str | None = None
-    for _ in range(max_pages):
-        raw, to = await client.candles_4h(sym, to)
-        for c in raw:
-            b = Bar(
-                sym,
-                4 * 3600,
-                parse_ts(c["time"]),
-                dec(c["open"]),
-                dec(c["high"]),
-                dec(c["low"]),
-                dec(c["close"]),
-                dec(c["volume"]),
-            )
-            by_start[b.start_ts] = b
-        if not to or not raw or len(by_start) >= need + 2:
-            break
-    return [by_start[k] for k in sorted(by_start)]
-
-
-async def fetch_daily(client: BackendClient, sym: str, need: int, *, max_pages: int = 5) -> list[Bar]:
-    """백엔드 일봉(업비트, KST 09:00 시작)을 need 개 이상 모일 때까지 과거로 이어 받는다 (오래된 것부터)."""
-    by_start: dict[datetime, Bar] = {}
-    to: str | None = None
-    for _ in range(max_pages):
-        raw, to = await client.crypto_history(sym, to)
-        for c in raw:
-            b = Bar(
-                sym,
-                86400,
-                parse_ts(c["time"]),
-                dec(c["open"]),
-                dec(c["high"]),
-                dec(c["low"]),
-                dec(c["close"]),
-                dec(c["volume"]),
-            )
-            by_start[b.start_ts] = b
-        if not to or not raw or len(by_start) >= need + 2:
-            break
-    return [by_start[k] for k in sorted(by_start)]
+    return [StrategySlot(made[name], shadow=name in s.shadow_strategies) for name in s.strategies]
 
 
 def build_engine(
@@ -171,33 +126,50 @@ def build_engine(
         )
 
     store = SqlTradingStore(db)
-    symbols = list(s.symbols)
+    # 오늘 볼 종목 — 자동 선정이면 저장된 선정(같은 조건)으로 시작하고, 없으면 고정 종목으로 시작해 기동 직후 고른다
+    picker = UniverseSelector(stocksim_client(s)) if s.feed == "stocksim" else None
+    universe = UniverseController(store, picker, list(s.symbols))
+    symbols = universe.initial(s, _held(store, s.account_name))
 
     clock: Clock = SystemClock()
-    feed = build_feed(s, clock)
+    feed = build_feed(s, clock, symbols)
     if s.pace == "fast":
         # 재생 모드: 가상 시계를 첫 시세 시각에 맞춘다. 이후 시세 시각을 따라 앞으로만 간다
         start = feed.start_time()
         if start is None:
             raise ValueError("재생할 시세가 없다")
         clock = SimClock(start)
-        feed = build_feed(s, clock)
+        feed = build_feed(s, clock, symbols)
     broker = PaperBroker(
         feed=feed,
         clock=clock,
         fees=fee_schedule(s),
         slippage_bps=s.slippage_bps,
         participation_rate=s.participation_rate,
+        price_decimals=s.price_decimals,
     )
     account_id = store.ensure_account(s.account_name, broker.name, "KRW", s.paper_initial_cash, clock.now())
+    context = (
+        StockSimContextProvider(
+            client=stocksim_client(s),
+            symbols=list(symbols),
+            clock=clock,
+            poll_seconds=float(s.stocksim_context_seconds),
+        )
+        if s.feed == "stocksim"
+        else None
+    )
+
+    def on_symbols(syms: list[str]) -> None:
+        if isinstance(feed, StockSimFeed):
+            feed.set_symbols(syms)
+        if context is not None:
+            context.symbols = list(syms)
 
     async def candles(sym: str) -> list[Bar]:
-        """기동 때 지표 미리 채우기 — 백엔드 1분봉 최신 한 페이지 (업비트 실시세일 때만)."""
-        client = BackendClient(s.backend_base_url, timeout_s=15.0)
-        try:
-            raw, _ = await client.candles_1m(sym)
-        finally:
-            await client.close()
+        if picker is None:
+            return []
+        raw = await picker.client.candles_1m(sym)
         return [
             Bar(
                 sym,
@@ -212,22 +184,6 @@ def build_engine(
             for c in raw
         ]
 
-    async def daily(sym: str, need: int) -> list[Bar]:
-        """주간 전략 판단용 일봉 (업비트 실시세일 때만)."""
-        client = BackendClient(s.backend_base_url, timeout_s=15.0)
-        try:
-            return await fetch_daily(client, sym, need)
-        finally:
-            await client.close()
-
-    async def four_hour(sym: str, need: int) -> list[Bar]:
-        """T2 그림자 판단용 4시간봉 (업비트 실시세일 때만)."""
-        client = BackendClient(s.backend_base_url, timeout_s=15.0)
-        try:
-            return await fetch_4h(client, sym, need)
-        finally:
-            await client.close()
-
     info = static_info(s)
     info["symbols"] = list(symbols)
     return Engine(
@@ -238,6 +194,9 @@ def build_engine(
             quote_flush_size=s.quote_flush_size,
             killswitch_poll_s=float(s.killswitch_poll_seconds),
             health_check_s=float(s.health_check_seconds),
+            eod_exit=s.eod_exit,
+            session_open=s.market_open,
+            session_close=s.session_close,
             extra_bar_intervals=(300,) if s.bar_interval_seconds == 60 else (),
         ),
         store=store,
@@ -247,6 +206,7 @@ def build_engine(
         strategies=build_strategies(s),
         risk=RiskManager(risk_limits(s)),
         account_id=account_id,
+        context=context,
         controls=RuntimeControls(
             store,
             s,
@@ -256,9 +216,25 @@ def build_engine(
             poll_seconds=float(s.health_check_seconds),
         ),
         info=info,
-        candles=candles if s.feed == "upbit" else None,
-        weekly=build_weekly(s),
-        daily=daily if s.feed == "upbit" else None,
-        swing=build_swing(s),
-        four_hour=four_hour if s.feed == "upbit" else None,
+        universe=universe,
+        on_symbols=on_symbols,
+        candles=candles,
+        # 시장 폭 그림자 기록 — 실시세(stocksim)일 때만. 주문과 무관하다
+        breadth=BreadthRecorder(store, stocksim_client(s)) if s.feed == "stocksim" else None,
     )
+
+
+def _held(store: SqlTradingStore, account_name: str) -> set[str]:
+    """보유 중이거나 미체결 주문이 있는 종목 (자동 선정에서 빠져도 계속 본다). 계좌가 없으면 빈 집합."""
+    from sqlalchemy import select
+
+    from trader.storage import models as m
+
+    with store._engine.connect() as c:
+        acc = c.execute(select(m.accounts.c.id).where(m.accounts.c.name == account_name)).scalar()
+    if acc is None:
+        return set()
+    bal = store.load_balance(int(acc))
+    held = {sym for sym, p in bal.positions.items() if p.qty > 0}
+    held |= {o.symbol for o in store.list_open_orders(int(acc))}
+    return held

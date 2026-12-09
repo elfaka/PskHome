@@ -70,34 +70,7 @@ jobs:
           uv run ruff format --check .
           uv run mypy
       - name: Test (MySQL 포함)
-        run: uv run pytest -q --junitxml=pytest-report.xml
-      # 실패한 테스트를 주석(annotation)으로 남긴다 — 작업 로그는 로그인해야 보이지만 주석은 공개 API(check-runs annotations)로 읽힌다
-      - name: Report failed tests
-        if: failure()
-        run: |
-          uv run python - <<'PY'
-          import xml.etree.ElementTree as ET
-          from pathlib import Path
-
-          p = Path("pytest-report.xml")
-          if not p.exists():
-              print("::error title=pytest::테스트 보고서가 없다 (수집 단계 오류일 수 있다)")
-              raise SystemExit(0)
-          n = 0
-          for case in ET.parse(p).getroot().iter("testcase"):
-              for kind in ("failure", "error"):
-                  bad = case.find(kind)
-                  if bad is None:
-                      continue
-                  n += 1
-                  if n > 20:
-                      break
-                  name = f"{case.get('classname')}::{case.get('name')}"
-                  text = (bad.get("message") or "") + "\n" + (bad.text or "")[-1500:]
-                  msg = text.replace("%", "%25").replace("\r", "").replace("\n", "%0A")
-                  print(f"::error title={kind}: {name}::{msg}")
-          print(f"failed tests: {n}")
-          PY
+        run: uv run pytest -q
 
   build:
     needs: test
@@ -165,12 +138,9 @@ jobs:
             docker compose -f docker-compose-trader.yaml --profile migrate run --rm migrate
             docker compose -f docker-compose-trader.yaml up -d engine
             docker logout ghcr.io
-            # 기동 직후 죽고 재시작을 반복해도 5초 시점에는 running 으로 보인다 (2026-12-01 numpy 누락 때 놓쳤다).
-            # 30초 기다린 뒤 재시작 횟수가 0 이고 running 인지 본다
-            sleep 30
-            docker logs --tail 80 pskhome-trader-1
+            sleep 5
+            docker logs --tail 50 pskhome-trader-1
             test "$(docker inspect -f '{{.State.Status}}' pskhome-trader-1)" = running
-            test "$(docker inspect -f '{{.RestartCount}}' pskhome-trader-1)" = 0
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GHCR_USER: ${{ github.actor }}

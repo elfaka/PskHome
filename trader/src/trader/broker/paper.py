@@ -3,13 +3,12 @@
 체결 모델
 - 주문은 접수 후 **다음 시세부터** 체결된다 (접수 시점 시세로 바로 체결하지 않는다).
 - 시장가: 매수는 매도호가(없으면 체결가)에, 매도는 매수호가(없으면 체결가)에 슬리피지를
-  불리하게 더한 가격. 업비트 호가 단위로 맞출 때도 불리하게 올림/내림 (`market.price_against_us`).
+  불리하게 더한 가격. 호가 자릿수로 맞출 때도 불리하게 올림/내림.
 - 지정가: 기준가가 지정가에 닿으면 체결. 체결가는 슬리피지를 적용하되 지정가를 넘지 않는다.
 - 부분 체결: 시세 1틱의 거래량 × participation_rate 까지만 체결된다 (같은 종목 주문은 접수 순).
 - 매수 체결 시점에 현금이 모자라면 살 수 있는 만큼만 체결하고 나머지는 취소한다.
-- 수량은 소수 8자리까지 (거래량 × participation_rate 도 8자리로 내림).
-- 당일(DAY) 주문은 거래일(KST 09:00 경계)이 바뀌면 취소된다.
-- 수수료·세금은 설정값(비율, 원 미만 4자리 처리 규칙)으로만 계산한다.
+- 당일(DAY) 주문은 KST 거래일이 바뀌면 취소된다.
+- 수수료·세금은 설정값(비율, 원 단위 처리 규칙)으로만 계산한다.
 """
 
 from __future__ import annotations
@@ -23,7 +22,7 @@ from datetime import date
 from decimal import Decimal
 
 from trader.broker.base import BrokerError, OrderNotFound
-from trader.clock import Clock
+from trader.clock import Clock, kst_trade_date
 from trader.domain import (
     AccountBalance,
     ExecKind,
@@ -37,16 +36,13 @@ from trader.domain import (
     Quote,
     Side,
 )
-from trader.market import floor_qty, price_against_us, trade_date, valid_qty
 from trader.marketdata.base import MarketDataFeed
-from trader.money import ZERO, RoundingMode, q_amount, round_cash
+from trader.money import ZERO, RoundingMode, floor_shares, q_amount, round_cash, round_price_against_us
 from trader.risk.approval import RiskApproval, verify
 
 log = logging.getLogger(__name__)
 
 BPS = Decimal(10000)
-# 수수료·세금은 원 미만 4자리까지 (DB 금액 자릿수). 업비트 원화 수수료는 원 미만이 생긴다
-FEE_PLACES = 4
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,12 +54,12 @@ class FeeSchedule:
 
     def commission(self, side: Side, notional: Decimal) -> Decimal:
         rate = self.commission_rate_buy if side is Side.BUY else self.commission_rate_sell
-        return round_cash(notional * rate, self.rounding, FEE_PLACES)
+        return round_cash(notional * rate, self.rounding)
 
     def tax(self, side: Side, notional: Decimal) -> Decimal:
         if side is Side.BUY:
             return ZERO
-        return round_cash(notional * self.sell_tax_rate, self.rounding, FEE_PLACES)
+        return round_cash(notional * self.sell_tax_rate, self.rounding)
 
 
 @dataclass(slots=True)
@@ -89,12 +85,14 @@ class PaperBroker:
         fees: FeeSchedule,
         slippage_bps: Decimal,
         participation_rate: Decimal,
+        price_decimals: int = 0,
     ) -> None:
         self._feed = feed
         self._clock = clock
         self._fees = fees
         self._slip = slippage_bps / BPS
         self._participation = participation_rate
+        self._price_decimals = price_decimals
         self._cash = ZERO
         self._positions: dict[str, Position] = {}
         self._orders: dict[str, _PaperOrder] = {}
@@ -118,12 +116,12 @@ class PaperBroker:
             raise BrokerError("restore 는 한 번만 호출한다")
         self._cash = balance.cash
         self._positions = dict(balance.positions)
-        today = trade_date(self._clock.now())
+        today = kst_trade_date(self._clock.now())
         for o in open_orders:
             if o.status is OrderStatus.PENDING_NEW:
                 continue  # 접수 전 주문은 브로커에 없다
             # 접수일을 유지해야 지난 거래일의 DAY 주문이 다음 시세에서 만료된다
-            created = trade_date(o.created_at) if o.created_at else today
+            created = kst_trade_date(o.created_at) if o.created_at else today
             self._orders[o.client_order_id] = _PaperOrder(o, created)
         self._restored = True
 
@@ -172,16 +170,16 @@ class PaperBroker:
         reason = self._precheck(req)
         if reason:
             state = replace(state, status=OrderStatus.REJECTED, reject_reason=reason)
-            self._orders[req.client_order_id] = _PaperOrder(state, trade_date(now))
+            self._orders[req.client_order_id] = _PaperOrder(state, kst_trade_date(now))
             self._emit(ExecutionEvent(ExecKind.REJECTED, req.client_order_id, now, state, reason=reason))
             return state
-        self._orders[req.client_order_id] = _PaperOrder(state, trade_date(now))
+        self._orders[req.client_order_id] = _PaperOrder(state, kst_trade_date(now))
         self._emit(ExecutionEvent(ExecKind.ACCEPTED, req.client_order_id, now, state))
         return state
 
     def _precheck(self, req: OrderRequest) -> str | None:
-        if not valid_qty(req.qty):
-            return "수량은 0 보다 크고 소수 8자리까지다"
+        if req.qty != floor_shares(req.qty):
+            return "주식 수량은 정수여야 한다"
         if req.side is Side.SELL:
             held = self._positions.get(req.symbol, Position(req.symbol, ZERO, ZERO)).qty
             reserved = sum(
@@ -262,8 +260,8 @@ class PaperBroker:
 
     def _match(self, q: Quote) -> None:
         now = q.ts
-        today = trade_date(now)
-        available = floor_qty(q.volume * self._participation)
+        today = kst_trade_date(now)
+        available = floor_shares(q.volume * self._participation)
         for coid, o in list(self._orders.items()):
             st = o.state
             if st.symbol != q.symbol or not st.status.is_open:
@@ -281,7 +279,7 @@ class PaperBroker:
                 if (buying and ref > st.limit_price) or (not buying and ref < st.limit_price):
                     continue
             slipped = ref * (1 + self._slip) if buying else ref * (1 - self._slip)
-            price = price_against_us(slipped, buying=buying)
+            price = round_price_against_us(slipped, buying=buying, places=self._price_decimals)
             if st.order_type is OrderType.LIMIT:
                 assert st.limit_price is not None
                 price = min(price, st.limit_price) if buying else max(price, st.limit_price)
@@ -313,16 +311,14 @@ class PaperBroker:
                 self._emit(ExecutionEvent(ExecKind.CANCELED, coid, now, o.state, reason="insufficient cash"))
 
     def _affordable(self, price: Decimal, qty: Decimal) -> Decimal:
-        """현금으로 살 수 있는 만큼 (수수료 포함). 소수 8자리 단위로 줄인다."""
-        notional = price * qty
-        if notional + self._fees.commission(Side.BUY, notional) <= self._cash:
-            return qty
-        qty = min(qty, floor_qty(self._cash / (price * (1 + self._fees.commission_rate_buy))))
-        # 수수료 반올림 때문에 아직 넘으면 한 단위씩 줄인다 (몇 번이면 끝난다)
-        step = Decimal(1).scaleb(-8)
-        while qty > 0 and price * qty + self._fees.commission(Side.BUY, price * qty) > self._cash:
-            qty -= step
-        return max(qty, ZERO)
+        while qty > 0:
+            notional = price * qty
+            if notional + self._fees.commission(Side.BUY, notional) <= self._cash:
+                return qty
+            # 대략적인 최대 수량으로 한 번에 줄인 뒤 1주씩 맞춘다
+            approx = floor_shares(self._cash / (price * (1 + self._fees.commission_rate_buy)))
+            qty = min(qty - 1, approx)
+        return ZERO
 
     def _fill(self, o: _PaperOrder, q: Quote, price: Decimal, ref: Decimal, qty: Decimal) -> None:
         st = o.state

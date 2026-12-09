@@ -91,8 +91,6 @@ class OrderRequest:
     limit_price: Decimal | None = None
     tif: TimeInForce = TimeInForce.DAY
     strategy_id: str | None = None
-    # 목표 비중 리밸런싱 주문 — 위험 관리가 ATR 손익비 대신 비중 한도로 검사한다 (안전 규칙 15번, 2026-12-01 승인)
-    rebalance: bool = False
 
     def __post_init__(self) -> None:
         if not self.client_order_id or len(self.client_order_id) > 64:
@@ -115,7 +113,6 @@ class OrderRequest:
                 format(self.qty.normalize(), "f"),
                 "" if self.limit_price is None else format(self.limit_price.normalize(), "f"),
                 self.tif.value,
-                "R" if self.rebalance else "",
             ]
         )
         return hashlib.sha256(canon.encode()).hexdigest()

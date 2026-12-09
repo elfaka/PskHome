@@ -10,7 +10,7 @@ import { cn } from "@/lib/cn";
 import { usePolling } from "@/lib/stocksim/usePolling";
 
 import { ActivityPanel, DecisionsPanel, OverviewPanel, StrategyList, TradesPanel } from "./panels";
-import { COIN_NAMES, SymbolNamesProvider } from "./names";
+import { SymbolNamesProvider } from "./names";
 import SettingsPanel from "./SettingsPanel";
 import StatusBar from "./StatusBar";
 import { StepUpProvider } from "./stepUp";
@@ -21,7 +21,7 @@ import { Section } from "./ui";
  *
  * 구성 (참고: FreqUI 대시보드·거래 내역, Grafana 상태·숫자 카드·로그·알림, Uptime Kuma 상태 막대, 3Commas 봇 켜기/끄기·설정 흐름)
  *   상단 상태 바  실행/중지 · 모의 · 시세·DB 연결 · 마지막 갱신 · 긴급 정지/재개
- *   알림 줄      긴급 정지 · 엔진 응답 없음 · 시세 끊김(24시간) · 설정 거부 · 하루 손실 한도 80%
+ *   알림 줄      긴급 정지 · 엔진 응답 없음 · 장중 시세 끊김 · 설정 거부 · 하루 손실 한도 80%
  *   개요         총자산 · 오늘 손익 · 누적 수익률 · MDD · 추이 · 리스크 · 전략 · 최근 활동 · 보유 종목
  *   전략 / 보유·주문 / 판단·성과 / 활동 로그 / 설정
  *
@@ -116,8 +116,8 @@ export default function TraderDashboard({
     });
   }
 
-  // 마켓 이름 — 판단·로그·보유 표가 코드 옆에 이름을 보여준다
-  const names = COIN_NAMES;
+  // 종목 이름 (오늘의 종목에서) — 판단·로그·보유 표가 코드 옆에 이름을 보여준다
+  const names = Object.fromEntries((status.data?.universe?.symbols ?? []).filter((p) => p.name).map((p) => [p.symbol, p.name!]));
 
   return (
     <StepUpProvider totpEnabled={totpEnabled} initialUntil={stepUpUntil}>

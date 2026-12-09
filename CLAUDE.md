@@ -4,7 +4,6 @@
 
 > 각 서브 모듈의 상세 가이드: [`backend/CLAUDE.md`](backend/CLAUDE.md), [`frontend/CLAUDE.md`](frontend/CLAUDE.md), [`trader/CLAUDE.md`](trader/CLAUDE.md)
 > 프로젝트 전체 개요: [`docs/skill.md`](docs/skill.md)
-> **자동매매(코인 전환) 이어서 하기: [`docs/crypto-handoff.md`](docs/crypto-handoff.md) 를 먼저 읽는다** (진행 상황·사용자 결정·다음 단계)
 
 ## 에이전트 워크플로우 프로토콜
 
@@ -132,8 +131,7 @@ cd trader && uv run pytest -q                               # MySQL 테스트 �
 cd trader && uv run ruff check . && uv run mypy
 cd trader && uv run trader run | status | halt --reason "..." | resume
 ```
-1단계는 **가상매매만** 한다(최종 목표는 자동 주문, 실주문 코드는 아직 없다). **주식 → 코인(업비트 원화) 전환 중** — [`docs/crypto-transition-plan.md`](docs/crypto-transition-plan.md).
-시세는 백엔드 `/api/crypto/**`(업비트 공개 시세, 읽기 전용)를 거친다. 주식 시절 코드는 `archive/stock-trader` 브랜치에 보관했다.
+1단계는 **가상매매만** 한다(최종 목표는 자동 주문, 실주문 코드는 아직 없다). 시세는 백엔드 stocksim 을 거친 토스 실시세(읽기 전용)로 테스트한다.
 안전 규칙은 [`trader/CLAUDE.md`](trader/CLAUDE.md) — 반드시 지킨다.
 
 ### 인프라 (Docker Compose)
@@ -200,7 +198,7 @@ Express 5 + TypeScript(NodeNext ESM) 앱. 모듈:
   로그인 성공 시 `APP_LOGIN_SUCCESS_REDIRECT` 로 리다이렉트.
 - **`app.ts`** — 미들웨어/라우터 조립. **공개/인증 경계가 여기서 결정된다.**
   인증이 필요한 라우터만 `middleware/requireAuth.ts` 를 붙인다.
-  공개: `/api/ping`, `/api/auth/me`, `/api/auth/logout`, `/api/json/**`, `/api/posts/**`, `/api/stocksim/**`, `/api/crypto/**`, OAuth2 flow.
+  공개: `/api/ping`, `/api/auth/me`, `/api/auth/logout`, `/api/json/**`, `/api/posts/**`, `/api/stocksim/**`, OAuth2 flow.
   인증 필요: `/api/forms/**`.
   자동매매 로그인 필요(`requireTraderAuth`): `/api/trader/**` (단 `/api/trader/auth/{login,logout,me}` 는 공개).
 
@@ -213,15 +211,15 @@ Express 5 + TypeScript(NodeNext ESM) 앱. 모듈:
 ### 자동매매 (`trader/` + `/trader` 화면)
 
 본인 전용. **사이트 메뉴·프로젝트 목록에 노출하지 않는다.** 저장소가 공개이므로 보호는 로그인으로 한다.
-- `trader/` — Python 엔진 (코인 전환 중). 시세 → 전략 → 위험 관리 → 주문 게이트웨이 → Broker(PaperBroker). 운영 MySQL 의 전용 DB(코인 `trader_crypto`, 주식 시절 `trader` 는 보존) + 최소 권한 계정.
+- `trader/` — Python 엔진. 시세 → 전략 → 위험 관리 → 주문 게이트웨이 → Broker(PaperBroker). 운영 MySQL 의 전용 DB `trader` + 최소 권한 계정.
   운영 compose 는 `server/docker-compose-trader.yaml`(엔진만, 포트 없음, `server/trader.env`). 서버 배포는 수동(workflow_dispatch).
 - 백엔드 `modules/trader` — `/api/trader/**` 본인 ID/비밀번호 + 2단계 인증(Google Authenticator, `TRADER_TOTP_SECRET`) 로그인 (Google 로그인과 별개).
-- 프론트 `/trader` — 로그인 게이트 + 대시보드(상태 바·핵심 숫자·주간 판단·종목 차트·지표·낙폭·전략·보유/주문·활동 로그·리스크) + 설정. 화면 전체 폭을 쓴다.
+- 프론트 `/trader` — 로그인 게이트 + 대시보드(상태 바·핵심 숫자·종목 차트·지표·점수 추이·낙폭·전략·보유/주문·활동 로그·리스크) + 설정. 화면 전체 폭을 쓴다.
   백엔드가 엔진 DB 를 `trader_web` 계정으로 조회하고, 화면 조작(긴급 정지·재개·전략 켜기/끄기·설정)은 `engine_state` 에 써서 엔진이 약 5초 안에 반영한다.
-  수수료·한도·비중 한도 등 운영 설정은 DB(`engine_state` `settings`)가 원본이다. trader.env 는 접속·실행 정보만 (첫 기동 때 한 번 옮긴다).
-  종목은 고정(TRADER_SYMBOLS). 동시 보유 종목 수 한도가 있다.
+  수수료·한도·진입 마감 등 운영 설정은 DB(`engine_state` `settings`)가 원본이다. trader.env 는 접속·실행 정보만 (첫 기동 때 한 번 옮긴다).
+  종목은 고정(TRADER_SYMBOLS) 또는 자동(매일 장 전 외국인·기관 순매수 상위 최대 10개, `trader/src/trader/universe.py`). 동시 보유 종목 수 한도가 있다.
   위험이 커지는 조작은 2단계 인증 필수. `trader_web` 쓰기 권한은 `trader/db/grant_web_control.sql` (사용자가 실행).
-- 엔진 판단 구조: 전략 판단 → 위험 관리 → 주문 게이트웨이. 코인 첫 주문 전략은 검증을 통과한 C2 시계열 모멘텀(주 1회) 예정 (`trader/CLAUDE.md`).
+- 엔진 판단 구조: 가격 점수(규칙→ML) · 맥락 점수 · 이슈 점수(→LLM) → 결합 규칙 → 위험 관리 → 주문 (`trader/src/trader/scoring/`).
 
 ### 프론트엔드 (`frontend/src/`)
 

@@ -223,6 +223,17 @@ export interface TraderSettingsState {
   } | null;
 }
 
+export interface TraderUniverse {
+  date: string | null;
+  /** fixed(trader.env 종목) | auto(외국인·기관 순매수 상위) */
+  mode: string | null;
+  source: string | null;
+  at: string | null;
+  symbols: { symbol: string; name: string | null; score: Dec | null; foreigner: Dec | null; institution: Dec | null; pinned: boolean }[];
+  excluded: { symbol: string; name: string | null; reason: string }[];
+  watching: string[];
+}
+
 export interface TraderStatus {
   serverTime: string;
   engine: {
@@ -237,12 +248,14 @@ export interface TraderStatus {
   killswitch: { halted: boolean; reason: string | null; updatedAt: string | null; updatedBy: string | null };
   lastQuoteAt: string | null;
   lastQuoteBySymbol: Record<string, string>;
-  /** 지금 거래일 (YYYY-MM-DD) — KST 09:00 에 바뀐다. 24시간 시장이라 장 구간은 없다 */
-  tradeDate?: string;
+  /** 09:00~15:30 (마감 동시호가 포함) */
+  marketOpen: boolean;
+  /** continuous 정규장 · closing_auction 마감 동시호가(15:20~15:30, 체결 없음) · closed. 옛 백엔드면 없다 */
+  marketPhase?: "continuous" | "closing_auction" | "closed";
   switches: Record<string, boolean>;
   settings: TraderSettingsState | null;
-  /** 엔진이 보는 마켓 (KRW-BTC 등, trader.env 고정) */
-  symbols?: string[];
+  /** 오늘 볼 종목. watching = 엔진이 지금 시세를 보는 종목 (선정 밖 보유 종목 포함). 옛 백엔드면 없다 */
+  universe?: TraderUniverse | null;
   alerts: TraderAlert[];
 }
 
@@ -263,14 +276,13 @@ export interface TraderStrategyRow {
   recent: { ts: string | null; symbol: string; action: string; riskResult: string | null }[];
 }
 
-export type TraderActivityCategory = "decision" | "trade" | "order" | "risk" | "control" | "settings" | "system" | "data";
+export type TraderActivityCategory = "trade" | "order" | "risk" | "control" | "settings" | "universe" | "system" | "data";
 
 export interface TraderActivity {
   id: string;
   ts: string | null;
   level: "error" | "warn" | "info";
-  /** decision = 주간 판단 (거래가 없어도 한 줄 — 백엔드가 판단 기록에서 만든다) */
-  source: "fill" | "order" | "event" | "decision";
+  source: "fill" | "order" | "event";
   kind: string;
   symbol: string | null;
   /** 아래는 새 백엔드가 준다 (옛 백엔드면 message 만) */
@@ -328,7 +340,7 @@ export interface TraderIndicators {
 export interface TraderChart {
   symbol: string;
   interval: number;
-  /** 그린 거래일 (KST 09:00 부터 24시간). 봉이 없으면 null */
+  /** 그린 거래일 (KST). 봉이 없으면 null */
   tradeDate: string | null;
   symbols: string[];
   bars: TraderBar[];
@@ -341,62 +353,19 @@ export interface TraderChart {
   indicators: TraderIndicators | null;
 }
 
-/** 주간 목표 비중 판단 한 건 (C2 주문, C1·C3 그림자) */
-export interface TraderWeeklyRow {
-  id: number;
-  ts: string | null;
-  strategyId: string;
+export interface TraderScorePart {
+  points: Dec | null;
+  max: Dec | null;
+  note: string;
+  available: boolean;
+}
+
+export interface TraderScores {
   symbol: string;
-  shadow: boolean;
-  /** BUY / SELL / HOLD / WAIT */
-  action: string;
-  reason: string;
-  riskResult: string | null;
-  riskReason: string | null;
-  /** 목표 비중 0~1 (판단할 수 없으면 null) */
-  targetWeight: Dec | null;
-  /** 판단 때 종목 칸 안 보유 비중 (주문 전략만) */
-  currentWeight: Dec | null;
-  return28d: Dec | null;
-  /** 월요일 09:00 KST 에서 1시간 넘게 늦게 판단 (엔진이 꺼져 있었다) */
-  late: boolean;
-  delayMinutes: number | null;
-  week: string | null;
-  decisionDay: string | null;
-}
-
-/** T2 4시간 추세 그림자 판단 (엔진 strategy/swing.py t2_ema4h — 주문하지 않는다) */
-export interface TraderSwingRow {
-  id: number;
-  ts: string | null;
-  symbol: string;
-  /** HOLD (목표 1) / WAIT (목표 0 또는 판단 불가) */
-  action: string;
-  reason: string;
-  targetWeight: Dec | null;
-  ema20: Dec | null;
-  ema60: Dec | null;
-  close: Dec | null;
-  /** 판단한 4시간봉의 시작 (UTC ISO) */
-  barTs: string | null;
-  delayMinutes: number | null;
-}
-
-export interface TraderSwing {
-  strategyId: string;
-  /** 다음 4시간봉 판단 (KST 01·05·09·13·17·21시, UTC ISO) */
-  nextDecisionAt: string;
-  /** 마켓마다 최근 판단 (최신부터). 엔진에 T2 가 없으면 빈 배열 */
-  rows: TraderSwingRow[];
-}
-
-export interface TraderWeekly {
-  /** 다음 판단 (월요일 09:00 KST, UTC ISO) */
-  nextDecisionAt: string;
-  /** 전략·마켓마다 최근 판단 (최신부터) */
-  rows: TraderWeeklyRow[];
-  /** T2 4시간 추세 그림자 (예전 백엔드는 보내지 않는다) */
-  swing?: TraderSwing;
+  tradeDate: string | null;
+  thresholds: { buy: Dec; watch: Dec; exit: Dec };
+  points: { t: string; action: string; total: Dec | null; price: Dec | null; context: Dec | null; issue: Dec | null }[];
+  latest: { ts: string | null; parts: Record<string, TraderScorePart> } | null;
 }
 
 export interface TraderTripStats {
@@ -430,8 +399,8 @@ export async function getTraderChart(symbol: string, interval: ChartInterval): P
   return (await api.get<TraderChart>("/api/trader/chart", { params: { symbol, interval } })).data;
 }
 
-export async function getTraderWeekly(): Promise<TraderWeekly> {
-  return (await api.get<TraderWeekly>("/api/trader/weekly")).data;
+export async function getTraderScores(symbol: string): Promise<TraderScores> {
+  return (await api.get<TraderScores>("/api/trader/scores", { params: { symbol } })).data;
 }
 
 export async function getTraderStats(): Promise<TraderStats> {

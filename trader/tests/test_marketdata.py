@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -24,8 +24,8 @@ async def test_csv_replay_reads_decimal_and_utc(tmp_path: Path) -> None:
     p = tmp_path / "t.csv"
     p.write_text(
         "ts,symbol,price,volume,bid,ask\n"
-        "2026-11-26T09:00:00+09:00,KRW-BTC,70000.5,10,,\n"
-        "2026-11-26T09:00:01+09:00,KRW-BTC,70100,5,70000,70100\n",
+        "2026-11-26T09:00:00+09:00,005930,70000.5,10,,\n"
+        "2026-11-26T09:00:01+09:00,005930,70100,5,70000,70100\n",
         encoding="utf-8",
     )
     qs = await collect(CsvReplayFeed(p))
@@ -37,11 +37,11 @@ async def test_csv_replay_reads_decimal_and_utc(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     "rows, msg",
     [
-        ("2026-11-26T09:00:00,KRW-BTC,1,1", "시간대"),
-        ("2026-11-26T09:00:00+09:00,KRW-BTC,0,1", "0보다"),
-        ("2026-11-26T09:00:00+09:00,KRW-BTC,abc,1", "숫자"),
-        ("2026-11-26T09:00:00+09:00,KRW-BTC,1,-1", "음수"),
-        ("2026-11-26T09:00:01+09:00,KRW-BTC,1,1\n2026-11-26T09:00:00+09:00,KRW-BTC,1,1", "뒤로"),
+        ("2026-11-26T09:00:00,005930,1,1", "시간대"),
+        ("2026-11-26T09:00:00+09:00,005930,0,1", "0보다"),
+        ("2026-11-26T09:00:00+09:00,005930,abc,1", "숫자"),
+        ("2026-11-26T09:00:00+09:00,005930,1,-1", "음수"),
+        ("2026-11-26T09:00:01+09:00,005930,1,1\n2026-11-26T09:00:00+09:00,005930,1,1", "뒤로"),
     ],
 )
 async def test_csv_replay_rejects_bad_data(tmp_path: Path, rows: str, msg: str) -> None:
@@ -58,11 +58,13 @@ async def test_sample_csv_is_valid() -> None:
 
 def _synthetic(seed: int = 7, days: int = 1) -> SyntheticFeed:
     return SyntheticFeed(
-        symbols=["KRW-BTC", "KRW-ETH"],
+        symbols=["005930", "000660"],
         seed=seed,
-        start_price=Decimal(100_000_000),
-        tick_size=Decimal(1000),
-        tick_seconds=60,
+        start_price=Decimal(70000),
+        tick_size=Decimal(100),
+        tick_seconds=30,
+        market_open=time(9, 0),
+        market_close=time(15, 20),
         pace="fast",
         clock=SimClock(T0),
         start_date=date(2026, 11, 27),  # 금요일
@@ -73,25 +75,18 @@ def _synthetic(seed: int = 7, days: int = 1) -> SyntheticFeed:
 async def test_synthetic_is_deterministic_and_on_tick_grid() -> None:
     a, b = await collect(_synthetic()), await collect(_synthetic())
     assert [(q.symbol, q.ts, q.price) for q in a] == [(q.symbol, q.ts, q.price) for q in b]
-    assert all(q.price % 1000 == 0 and q.price > 0 for q in a)
-    assert all(isinstance(q.price, Decimal) and isinstance(q.volume, Decimal) for q in a)
-    assert any(q.volume != q.volume.to_integral_value() for q in a)  # 소수 수량
+    assert all(q.price % 100 == 0 and q.price > 0 for q in a)
+    assert all(isinstance(q.price, Decimal) for q in a)
     first, last = to_kst(a[0].ts), to_kst(a[-1].ts)
-    # 거래일 시작(KST 09:00)부터 24시간
     assert first == datetime(2026, 11, 27, 9, 0, tzinfo=KST)
-    assert last == datetime(2026, 11, 28, 8, 59, tzinfo=KST)
+    assert last.time() < time(15, 20)
     assert await collect(_synthetic(seed=8)) != a
 
 
-async def test_synthetic_runs_through_the_weekend() -> None:
-    qs = await collect(_synthetic(days=3))
+async def test_synthetic_skips_weekend() -> None:
+    qs = await collect(_synthetic(days=2))
     days = sorted({to_kst(q.ts).date() for q in qs})
-    assert days == [
-        date(2026, 11, 27),
-        date(2026, 11, 28),
-        date(2026, 11, 29),
-        date(2026, 11, 30),
-    ]  # 금 09:00 → 월 08:59
+    assert days == [date(2026, 11, 27), date(2026, 11, 30)]  # 금 → 월
 
 
 def test_bar_aggregation_and_gap_detection() -> None:

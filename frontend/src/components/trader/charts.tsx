@@ -8,17 +8,19 @@ import type {
   TraderChart,
   TraderEquity,
   TraderIndicators,
+  TraderScores,
   TraderStats,
+  TraderUniverse,
 } from "@/api/trader";
-
+import Badge from "@/components/ui/Badge";
 import { Select } from "@/components/ui/Field";
 import Alert from "@/components/ui/Alert";
 import Skeleton from "@/components/ui/Skeleton";
 import { useTheme } from "@/components/theme/useTheme";
 import { cn } from "@/lib/cn";
 import { TONE_TEXT } from "@/lib/stocksim/format";
-import { cmpDec, formatDec, formatQty, formatRatioPct, signOf } from "@/lib/trader/decimal";
-import { REJECT_TEXT } from "@/lib/trader/labels";
+import { cmpDec, formatDec, formatKst, formatRatioPct, shiftLeft, signOf } from "@/lib/trader/decimal";
+import { PART_LABEL, REJECT_TEXT } from "@/lib/trader/labels";
 
 import { Kpi, Section, Signed } from "./ui";
 import { px, Tip, TipRow } from "./viz";
@@ -166,7 +168,7 @@ export function SymbolChartSection({
         {bar ? (
           <span>
             {hm(bar.t)} · 시 {formatDec(bar.o)} 고 {formatDec(bar.h)} 저 {formatDec(bar.l)} 종{" "}
-            <span className="text-fg">{formatDec(bar.c)}</span> · 거래량 {formatQty(bar.v)}
+            <span className="text-fg">{formatDec(bar.c)}</span> · 거래량 {formatDec(bar.v)}
           </span>
         ) : null}
       </div>
@@ -199,14 +201,8 @@ export function SymbolChartSection({
         </li>
         {p && (
           <li className="tabular-nums">
-            보유 {formatQty(p.qty)} · 평균 {formatDec(p.avgPrice)} ·{" "}
-            {p.stopLoss == null && p.takeProfit == null ? (
-              <span className="text-fg-subtle">손절·목표 없음 (주간 리밸런싱)</span>
-            ) : (
-              <>
-                손절 <span className={TONE_TEXT.down}>{formatDec(p.stopLoss)}</span> · 목표 <span className={TONE_TEXT.up}>{formatDec(p.takeProfit)}</span>
-              </>
-            )}
+            보유 {formatDec(p.qty)}주 · 평균 {formatDec(p.avgPrice)} · 손절 <span className={TONE_TEXT.down}>{formatDec(p.stopLoss)}</span> · 목표{" "}
+            <span className={TONE_TEXT.up}>{formatDec(p.takeProfit)}</span>
           </li>
         )}
       </ul>
@@ -243,7 +239,7 @@ export function IndicatorCards({ ind, symbol, className }: { ind: TraderIndicato
       aside={<span className="text-[11px] text-fg-subtle tabular-nums">{symbol ?? ""} · 판단 {hm(ind?.barTs)} 봉</span>}
     >
       {!ind ? (
-        <p className="text-xs text-fg-subtle">1분봉 신호 전략의 지표 기록이 없습니다 (주간 전략 C2 는 1분봉 지표를 남기지 않습니다).</p>
+        <p className="text-xs text-fg-subtle">점수 전략이 아직 지표를 기록하지 않았습니다.</p>
       ) : (
         <div className="grid grid-cols-2 gap-2">
           <Mini label="현재가 (봉 종가)" value={formatDec(ind.close)} />
@@ -266,6 +262,177 @@ export function IndicatorCards({ ind, symbol, className }: { ind: TraderIndicato
           />
         </div>
       )}
+    </Section>
+  );
+}
+
+// ── 시장 맥락 (점수 항목) ─────────────────────────────────────────────────────
+
+
+export function ScorePartsCard({ scores, className }: { scores: TraderScores | null; className?: string }) {
+  const latest = scores?.latest ?? null;
+  const keys = Object.keys(PART_LABEL).filter((k) => latest?.parts[k]);
+  return (
+    <Section
+      title="점수 항목 (시장 맥락)"
+      className={className}
+      aside={<span className="text-[11px] text-fg-subtle tabular-nums">판단 {formatKst(latest?.ts)}</span>}
+    >
+      {keys.length === 0 ? (
+        <p className="text-xs text-fg-subtle">점수 전략 판단 기록이 없습니다.</p>
+      ) : (
+        <ul className="space-y-2.5">
+          {keys.map((k) => {
+            const p = latest!.parts[k];
+            const pct = Math.max(0, Math.min(100, (px(p.points) / Math.max(px(p.max), 1)) * 100));
+            return (
+              <li key={k} className="min-w-0">
+                <div className="flex items-baseline justify-between gap-2 text-xs">
+                  <span className={cn("truncate", p.available ? "text-fg" : "text-fg-subtle")}>{PART_LABEL[k]}</span>
+                  <span className="shrink-0 tabular-nums text-fg">
+                    {formatDec(p.points)}
+                    <span className="text-fg-subtle"> / {formatDec(p.max)}</span>
+                  </span>
+                </div>
+                <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-surface-2" aria-hidden>
+                  <div className={cn("h-full rounded-full", p.available ? "bg-accent" : "bg-fg-subtle/40")} style={{ width: `${pct}%` }} />
+                </div>
+                <p className={cn("mt-0.5 truncate text-[11px]", p.available ? "text-fg-muted" : "text-fg-subtle")} title={p.note}>
+                  {p.available ? p.note : `사용 안 함 — ${p.note}`}
+                </p>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </Section>
+  );
+}
+
+// ── 점수 추이 (쌓은 영역 + 합계 + 기준선) ──────────────────────────────────────
+
+const SCORE_SERIES = [
+  { key: "price", label: "가격", fill: "fill-series-1", swatch: "bg-series-1" },
+  { key: "context", label: "맥락", fill: "fill-series-2", swatch: "bg-series-2" },
+  { key: "issue", label: "이슈", fill: "fill-series-3", swatch: "bg-series-3" },
+] as const;
+
+const ACTION_TEXT: Record<string, string> = { BUY: "매수", SELL: "매도", EXIT: "청산", HOLD: "보유 유지", WAIT: "관망" };
+
+export function ScoreTrendSection({ scores, error, className }: { scores: TraderScores | null; error: string | null; className?: string }) {
+  const pts = scores?.points ?? [];
+  const W = 600;
+  const H = 200;
+  const P = 4;
+  const n = pts.length;
+  const [hi, bind] = useHoverIndex(n, W, P);
+  const x = (i: number) => (n <= 1 ? W / 2 : P + (i * (W - 2 * P)) / (n - 1));
+  const y = (v: number) => H - (Math.max(0, Math.min(100, v)) / 100) * H;
+  const th = scores?.thresholds ?? { buy: "80", watch: "65", exit: "30" };
+
+  // 아래부터 가격 → 맥락 → 이슈 순서로 쌓는다
+  const stacks = pts.map((p) => {
+    const a = px(p.price);
+    const b = a + px(p.context);
+    return [a, b, b + px(p.issue)];
+  });
+  const band = (k: number) => {
+    if (n === 0) return "";
+    const top = stacks.map((s, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(s[k]).toFixed(1)}`).join(" ");
+    const bottom = stacks
+      .map((s, i) => [i, k === 0 ? 0 : s[k - 1]] as const)
+      .reverse()
+      .map(([i, v]) => `L${x(i).toFixed(1)},${y(v).toFixed(1)}`)
+      .join(" ");
+    return `${top} ${bottom} Z`;
+  };
+  const total = pts.map((p, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(px(p.total)).toFixed(1)}`).join(" ");
+  const last = pts[n - 1];
+  const hovered = hi != null ? pts[hi] : null;
+
+  return (
+    <Section
+      title="점수 추이 (점수 전략)"
+      className={className}
+      aside={<span className="text-[11px] text-fg-subtle tabular-nums">{scores?.symbol ?? ""} · {scores?.tradeDate ?? "—"}</span>}
+    >
+      {error && <Alert className="mb-2">{error}</Alert>}
+      <ul className="mb-2 flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-fg-muted" aria-label="점수 범례">
+        {SCORE_SERIES.map((s) => (
+          <li key={s.key} className="flex items-center gap-1.5 tabular-nums">
+            <span className={cn("inline-block h-2.5 w-2.5 rounded-sm", s.swatch)} aria-hidden />
+            {s.label} {last ? formatDec(last[s.key]) : "—"}
+          </li>
+        ))}
+        <li className="flex items-center gap-1.5 tabular-nums">
+          <span className="inline-block h-0.5 w-4 bg-fg" aria-hidden />
+          합계 {last ? formatDec(last.total) : "—"}
+        </li>
+      </ul>
+      {n === 0 ? (
+        <p className="py-12 text-center text-xs text-fg-subtle">점수 전략 판단 기록이 없습니다.</p>
+      ) : (
+        <div
+          {...bind}
+          className="relative h-48 cursor-crosshair rounded-control outline-none focus-visible:ring-2 focus-visible:ring-ring 2xl:h-56"
+          role="img"
+          aria-label={`점수 추이 ${n}개 판단. 마지막 합계 ${last?.total ?? "—"}, 매수 기준 ${th.buy}. 좌우 화살표로 값을 볼 수 있습니다.`}
+        >
+          <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" className="absolute inset-0 h-full w-full" aria-hidden>
+            {SCORE_SERIES.map((s, k) => (
+              <path key={s.key} d={band(k)} className={cn(s.fill, "opacity-80")} />
+            ))}
+            {[th.buy, th.watch, th.exit].map((v) => (
+              <line
+                key={v}
+                x1={0}
+                x2={W}
+                y1={y(px(v))}
+                y2={y(px(v))}
+                className="stroke-fg-subtle"
+                strokeDasharray="4 4"
+                strokeWidth={1}
+                vectorEffect="non-scaling-stroke"
+              />
+            ))}
+            <path d={total} className="fill-none stroke-fg" strokeWidth={1.5} vectorEffect="non-scaling-stroke" />
+            {hi != null && (
+              <line x1={x(hi)} x2={x(hi)} y1={0} y2={H} className="stroke-fg-muted" strokeWidth={1} vectorEffect="non-scaling-stroke" />
+            )}
+          </svg>
+          {/* 기준선 이름 (SVG 가 늘어나므로 글자는 HTML 로) */}
+          {[
+            { v: th.buy, label: `매수 ${th.buy}` },
+            { v: th.watch, label: `관찰 ${th.watch}` },
+            { v: th.exit, label: `청산 ${th.exit}` },
+          ].map((t) => (
+            <span
+              key={t.label}
+              className="pointer-events-none absolute right-1 -translate-y-full rounded bg-surface/80 px-1 text-[10px] text-fg-muted"
+              style={{ top: `${(y(px(t.v)) / H) * 100}%` }}
+            >
+              {t.label}
+            </span>
+          ))}
+          {hovered && hi != null && (
+            <Tip leftPct={(x(hi) / W) * 100}>
+              <p className="mb-1 font-medium tabular-nums">
+                {hm(hovered.t)} · {ACTION_TEXT[hovered.action] ?? hovered.action}
+              </p>
+              <TipRow label="합계">{formatDec(hovered.total)}</TipRow>
+              {SCORE_SERIES.map((s) => (
+                <TipRow key={s.key} label={s.label} swatch={s.swatch}>
+                  {formatDec(hovered[s.key])}
+                </TipRow>
+              ))}
+            </Tip>
+          )}
+        </div>
+      )}
+      <div className="mt-1 flex justify-between text-[10px] text-fg-subtle tabular-nums">
+        <span>{hm(pts[0]?.t)}</span>
+        <span>{hm(last?.t)}</span>
+      </div>
     </Section>
   );
 }
@@ -433,6 +600,89 @@ export function RejectionSection({ stats, error, className }: { stats: TraderSta
             </li>
           ))}
         </ul>
+      )}
+    </Section>
+  );
+}
+
+// ── 오늘의 종목 (자동 선정 · 고정) ──────────────────────────────────────────
+
+/** 원 → 억 원 (문자열 연산) */
+function eok(v: string | null): string {
+  const shifted = shiftLeft(v, 8);
+  return shifted == null ? "—" : `${formatDec(shifted, 0, true)}억`;
+}
+
+export function UniverseStrip({
+  universe,
+  selected,
+  onSelect,
+}: {
+  universe: TraderUniverse | null | undefined;
+  selected: string | null;
+  onSelect: (symbol: string) => void;
+}) {
+  if (!universe) return null;
+  const picked = new Set(universe.symbols.map((p) => p.symbol));
+  const extra = universe.watching.filter((s) => !picked.has(s));
+  const auto = universe.mode === "auto";
+  return (
+    <Section
+      title="오늘의 종목"
+      aside={
+        <span className="text-[11px] text-fg-subtle tabular-nums">
+          {auto ? "자동 (외국인·기관 순매수 상위)" : "고정 (trader.env)"} · {universe.date ?? "—"} · 선정 {formatKst(universe.at)}
+        </span>
+      }
+    >
+      <ul className="flex flex-wrap gap-2" aria-label="오늘의 종목">
+        {universe.symbols.map((p) => (
+          <li key={p.symbol}>
+            <button
+              type="button"
+              onClick={() => onSelect(p.symbol)}
+              aria-pressed={selected === p.symbol}
+              title={auto && p.score != null ? `외국인 ${eok(p.foreigner)} · 기관 ${eok(p.institution)}` : undefined}
+              className={cn(
+                "flex items-center gap-2 rounded-control border px-2.5 py-1.5 text-left text-xs",
+                selected === p.symbol ? "border-accent bg-accent-soft text-accent-soft-fg" : "border-line hover:bg-surface-hover"
+              )}
+            >
+              <span className="font-medium text-fg">{p.name ?? p.symbol}</span>
+              <span className="text-fg-subtle tabular-nums">{p.symbol}</span>
+              {auto && p.score != null && <span className="tabular-nums text-fg-muted">순매수 {eok(p.score)}</span>}
+              {p.pinned && auto && <Badge tone="accent">항상 포함</Badge>}
+            </button>
+          </li>
+        ))}
+        {extra.map((sym) => (
+          <li key={sym}>
+            <button
+              type="button"
+              onClick={() => onSelect(sym)}
+              aria-pressed={selected === sym}
+              className={cn(
+                "flex items-center gap-2 rounded-control border border-dashed px-2.5 py-1.5 text-xs",
+                selected === sym ? "border-accent bg-accent-soft text-accent-soft-fg" : "border-line hover:bg-surface-hover"
+              )}
+            >
+              <span className="font-medium text-fg tabular-nums">{sym}</span>
+              <Badge tone="warning">목록 밖 보유 — 청산까지 계속 봄</Badge>
+            </button>
+          </li>
+        ))}
+      </ul>
+      {universe.excluded.length > 0 && (
+        <details className="mt-2 text-[11px] text-fg-subtle">
+          <summary className="cursor-pointer select-none">순위에 있었지만 뺀 종목 {universe.excluded.length}개</summary>
+          <ul className="mt-1 space-y-0.5">
+            {universe.excluded.map((e) => (
+              <li key={e.symbol}>
+                {e.name ? `${e.name} (${e.symbol})` : e.symbol} — {e.reason}
+              </li>
+            ))}
+          </ul>
+        </details>
       )}
     </Section>
   );

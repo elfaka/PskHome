@@ -29,17 +29,20 @@ def settings(url: str, **kw: Any) -> Any:
         "database_url": url,
         "feed": "synthetic",
         "pace": "fast",
-        "symbols": "KRW-BTC",
+        "symbols": "005930",
         "synthetic_seed": 3,
         "synthetic_tick_seconds": 10,
         "synthetic_days": 1,
         "strategy_fast": 3,
         "strategy_slow": 8,
+        "enforce_market_hours": True,
         "killswitch_poll_seconds": "1",
         "health_check_seconds": "60",
         "quote_flush_size": 500,
         # 1분봉 ATR 은 작아서 매도세·수수료를 빼면 손익비가 1 안팎이다. 엔진 흐름 검증용으로 기준을 낮춘다
         "risk_min_risk_reward": "0.5",
+        "entry_cutoff": "",
+        "eod_exit": "",
     }
     base.update(kw)
     return make_settings(**base)
@@ -97,13 +100,17 @@ async def test_full_day_paper_run_is_consistent(mysql_url: str, db_engine: Engin
     assert scalar(db_engine, "SELECT COUNT(*) FROM bars WHERE interval_s = 60") == st["bars"]
     # 5분봉도 기록한다
     assert scalar(db_engine, "SELECT COUNT(*) FROM bars WHERE interval_s = 300") > 60
-    # 그림자 전략은 주문하지 않는다 (코인 전환 P0 이후 그림자 전략이 없다 — P3 에서 C1·C3 가 돌아온다)
+    # 그림자 전략(점수 전략)은 주문하지 않는다
     assert (
         scalar(
             db_engine,
             "SELECT COUNT(*) FROM strategy_decisions WHERE shadow = 1 AND client_order_id IS NOT NULL",
         )
         == 0
+    )
+    assert (
+        scalar(db_engine, "SELECT COUNT(*) FROM strategy_decisions WHERE strategy_id = 'intraday_score'")
+        == st["bars"]
     )
     # 그림자 전략은 자기 가상 보유만 본다 — 실제 계좌(ma_cross)가 산 것을 EXIT 하지 않는다
     shadow_seq = [
@@ -124,7 +131,7 @@ async def test_full_day_paper_run_is_consistent(mysql_url: str, db_engine: Engin
     assert (
         scalar(
             db_engine,
-            "SELECT COUNT(*) FROM strategy_decisions WHERE strategy_id = 'ma_cross' "
+            "SELECT COUNT(*) FROM strategy_decisions WHERE strategy_id IN ('ma_cross', 'intraday_score') "
             "AND JSON_CONTAINS_PATH(inputs, 'one', '$.signal_qty') = 0",
         )
         == 0
@@ -165,17 +172,19 @@ async def test_full_day_paper_run_is_consistent(mysql_url: str, db_engine: Engin
 
 
 async def _quotes_for_day(seed: int) -> list[Any]:
-    from datetime import date
+    from datetime import date, time
 
     from trader.clock import SimClock
     from trader.marketdata.synthetic import SyntheticFeed
 
     feed = SyntheticFeed(
-        symbols=["KRW-BTC"],
+        symbols=["005930"],
         seed=seed,
-        start_price=Decimal(100_000_000),
-        tick_size=Decimal(100_000),  # 가격의 0.1% — ATR 이 비용보다 커야 매수가 나온다
+        start_price=Decimal(70000),
+        tick_size=Decimal(100),
         tick_seconds=10,
+        market_open=time(9, 0),
+        market_close=time(15, 20),
         pace="fast",
         clock=SimClock(datetime(2026, 11, 26, tzinfo=UTC)),
         start_date=date(2026, 11, 26),
@@ -254,11 +263,11 @@ async def test_pending_new_order_is_resolved_on_restart(
     tmp_path: Path,
 ) -> None:
     one = tmp_path / "one.csv"
-    one.write_text("ts,symbol,price,volume\n2026-11-26T09:00:00+09:00,KRW-BTC,70000,1\n", encoding="utf-8")
+    one.write_text("ts,symbol,price,volume\n2026-11-26T09:00:00+09:00,005930,70000,1\n", encoding="utf-8")
     s = settings(mysql_url, feed="csv", feed_csv_path=str(one))
     store = SqlTradingStore(db_engine)
     acc = store.ensure_account(s.account_name, "paper", "KRW", s.paper_initial_cash, datetime.now(UTC))
-    req = OrderRequest("crash-before-send", "KRW-BTC", Side.BUY, OrderType.MARKET, Decimal(1))
+    req = OrderRequest("crash-before-send", "005930", Side.BUY, OrderType.MARKET, Decimal(1))
     store.insert_order(acc, "paper", req, None, datetime.now(UTC))  # 기록 후 전송 전에 죽었다
 
     eng = build_engine(s, db=db_engine)
@@ -273,7 +282,7 @@ async def test_recovery_mismatch_halts_and_blocks_orders(mysql_url: str, db_engi
     first = await run(mysql_url, db_engine, synthetic_days=1)
     with db_engine.begin() as c:
         c.execute(
-            text("INSERT INTO positions VALUES (:a, 'KRW-ETH', 7, 1000, 0, NOW(6))"), {"a": first.account_id}
+            text("INSERT INTO positions VALUES (:a, '000660', 7, 1000, 0, NOW(6))"), {"a": first.account_id}
         )
     eng = await run(mysql_url, db_engine, synthetic_seed=99)  # 다른 시세 → 다른 신호
     assert eng.recovery is not None and not eng.recovery.ok
@@ -290,13 +299,13 @@ async def test_killswitch_cancels_open_orders_and_blocks(mysql_url: str, db_engi
     now = datetime.now(UTC)
     acc = store.ensure_account(s.account_name, "paper", "KRW", s.paper_initial_cash, now)
     # 브로커가 접수한 미체결 지정가 주문 (체결되지 않을 가격)
-    req = OrderRequest("resting", "KRW-BTC", Side.BUY, OrderType.LIMIT, Decimal(1), Decimal(1000))
+    req = OrderRequest("resting", "005930", Side.BUY, OrderType.LIMIT, Decimal(1), Decimal(1000))
     store.insert_order(acc, "paper", req, None, now)
     from trader.domain import OrderState
 
     store.update_order(
         OrderState(
-            "resting", "KRW-BTC", Side.BUY, OrderType.LIMIT, Decimal(1), Decimal(1000), OrderStatus.NEW
+            "resting", "005930", Side.BUY, OrderType.LIMIT, Decimal(1), Decimal(1000), OrderStatus.NEW
         ),
         "ACK",
         now,
@@ -335,23 +344,27 @@ async def test_data_gap_resets_strategy_and_blocks_symbol(
     lines = ["ts,symbol,price,volume,bid,ask"]
     t = datetime(2026, 11, 26, 0, 0, tzinfo=UTC)
     for i in range(30):
-        lines.append(f"{(t + timedelta(minutes=i)).isoformat()},KRW-BTC,{70000 + i * 100},100,,")
+        lines.append(f"{(t + timedelta(minutes=i)).isoformat()},005930,{70000 + i * 100},100,,")
     for i in range(40, 45):  # 10분 공백
-        lines.append(f"{(t + timedelta(minutes=i)).isoformat()},KRW-BTC,70000,100,,")
+        lines.append(f"{(t + timedelta(minutes=i)).isoformat()},005930,70000,100,,")
     p = tmp_path / "gap.csv"
     p.write_text("\n".join(lines) + "\n", encoding="utf-8")
     eng = await run(mysql_url, db_engine, feed="csv", feed_csv_path=str(p))
     assert scalar(db_engine, "SELECT COUNT(*) FROM risk_events WHERE kind = 'DATA_GAP'") == 1
-    assert "KRW-BTC" in eng.health.data_issues
+    assert "005930" in eng.health.data_issues
 
 
-async def test_trades_through_the_night(mysql_url: str, db_engine: Engine) -> None:
-    """24시간 시장 — KST 자정~09:00 에도 시세·판단이 이어진다 (장마감 청산이 없다). 수량은 소수 8자리."""
-    eng = await run(mysql_url, db_engine)
+async def test_eod_exit_leaves_account_flat(mysql_url: str, db_engine: Engine) -> None:
+    """15:15(KST) 장 마감 청산 — 하루가 끝나면 보유 종목이 없어야 한다 (장중 매매)."""
+    eng = await run(mysql_url, db_engine, eod_exit="15:15", entry_cutoff="15:00")
     assert eng.stats["fills"] >= 2
-    night = "TIME(ts) >= '15:00:00'"  # UTC 15:00~24:00 = KST 00:00~09:00
-    assert scalar(db_engine, f"SELECT COUNT(*) FROM quotes WHERE {night}") > 0
-    assert scalar(db_engine, f"SELECT COUNT(*) FROM strategy_decisions WHERE {night}") > 0
+    assert SqlTradingStore(db_engine).load_balance(eng.account_id).positions == {}
+    # 15:00 이후 신규 매수 체결이 없다
+    late_buys = scalar(
+        db_engine,
+        "SELECT COUNT(*) FROM fills WHERE side = 'BUY' AND TIME(ts) >= '06:00:00'",  # UTC 06:00 = KST 15:00
+    )
+    assert late_buys == 0
     exits = {
         r[0]
         for r in q(
@@ -359,5 +372,4 @@ async def test_trades_through_the_night(mysql_url: str, db_engine: Engine) -> No
             "SELECT DISTINCT strategy_id FROM strategy_decisions WHERE action = 'EXIT' AND shadow = 0",
         )
     }
-    assert exits <= {"risk_exit"}
-    assert scalar(db_engine, "SELECT COUNT(*) FROM fills WHERE qty <> ROUND(qty, 0)") > 0
+    assert exits <= {"risk_exit", "eod_exit"}

@@ -18,7 +18,7 @@ T0 = datetime(2026, 11, 26, 0, 30, tzinfo=UTC)  # KST 09:30
 
 def _req(coid: str = "c-1", side: Side = Side.BUY, qty: str = "10") -> OrderRequest:
     return OrderRequest(
-        client_order_id=coid, symbol="KRW-BTC", side=side, order_type=OrderType.MARKET, qty=Decimal(qty)
+        client_order_id=coid, symbol="005930", side=side, order_type=OrderType.MARKET, qty=Decimal(qty)
     )
 
 
@@ -28,7 +28,7 @@ def _fill(
     return Fill(
         exec_id=exec_id,
         client_order_id=coid,
-        symbol="KRW-BTC",
+        symbol="005930",
         side=side,
         ts=T0,
         qty=Decimal(qty),
@@ -46,7 +46,7 @@ def store(db_engine: Engine) -> SqlTradingStore:
 def test_schema_types(db_engine: Engine) -> None:
     insp = inspect(db_engine)
     cols = {c["name"]: c for c in insp.get_columns("orders")}
-    assert str(cols["qty"]["type"]) == "DECIMAL(28, 8)"  # 코인 소수 8자리 (0003)
+    assert str(cols["qty"]["type"]) == "DECIMAL(20, 6)"
     assert str(cols["limit_price"]["type"]) == "DECIMAL(20, 4)"
     assert getattr(cols["created_at"]["type"], "fsp", None) == 6
     uniques = {tuple(u["column_names"]) for u in insp.get_unique_constraints("orders")}
@@ -78,7 +78,7 @@ def test_fill_accounting_buy_then_sell(store: SqlTradingStore) -> None:
 
     store.insert_order(acc, "paper", _req("b1", qty="10"), None, T0)
     store.update_order(
-        OrderState("b1", "KRW-BTC", Side.BUY, OrderType.MARKET, Decimal(10), None, OrderStatus.NEW), "ACK", T0
+        OrderState("b1", "005930", Side.BUY, OrderType.MARKET, Decimal(10), None, OrderStatus.NEW), "ACK", T0
     )
     assert store.apply_fill(acc, _fill("b1", "e1", Side.BUY, "4", "70000"), OrderStatus.PARTIALLY_FILLED, T0)
     assert store.apply_fill(acc, _fill("b1", "e2", Side.BUY, "6", "70100"), OrderStatus.FILLED, T0)
@@ -86,8 +86,8 @@ def test_fill_accounting_buy_then_sell(store: SqlTradingStore) -> None:
     assert not store.apply_fill(acc, _fill("b1", "e2", Side.BUY, "6", "70100"), OrderStatus.FILLED, T0)
 
     bal = store.load_balance(acc)
-    assert bal.qty("KRW-BTC") == Decimal(10)
-    assert bal.positions["KRW-BTC"].avg_price == Decimal("70060.0000")
+    assert bal.qty("005930") == Decimal(10)
+    assert bal.positions["005930"].avg_price == Decimal("70060.0000")
     # 1,000,000 - (280,000 + 420,600) - 수수료 20
     assert bal.cash == Decimal("299380.0000")
     o = store.get_order("b1")
@@ -98,7 +98,7 @@ def test_fill_accounting_buy_then_sell(store: SqlTradingStore) -> None:
         acc, _fill("s1", "e3", Side.SELL, "10", "71000", comm="10", tax="1278"), OrderStatus.FILLED, T0
     )
     bal = store.load_balance(acc)
-    assert bal.qty("KRW-BTC") == 0
+    assert bal.qty("005930") == 0
     assert bal.cash == Decimal("299380") + Decimal(710_000) - 10 - 1278
     assert store.check_consistency(acc) == []
     assert store.list_open_orders(acc) == []
@@ -137,7 +137,7 @@ def test_consistency_detects_tampering(store: SqlTradingStore, db_engine: Engine
 def test_quotes_bars_decisions_events_state(store: SqlTradingStore) -> None:
     store.record_quotes(
         [
-            Quote("KRW-BTC", T0 + timedelta(seconds=i), Decimal(70000 + i), Decimal(5), source="synthetic")
+            Quote("005930", T0 + timedelta(seconds=i), Decimal(70000 + i), Decimal(5), source="synthetic")
             for i in range(3)
         ],
         T0,
@@ -145,7 +145,7 @@ def test_quotes_bars_decisions_events_state(store: SqlTradingStore) -> None:
     for i in range(3):
         store.record_bar(
             Bar(
-                "KRW-BTC",
+                "005930",
                 60,
                 T0 + timedelta(minutes=i),
                 Decimal(1),
@@ -156,23 +156,23 @@ def test_quotes_bars_decisions_events_state(store: SqlTradingStore) -> None:
             )
         )
     store.record_bar(
-        Bar("KRW-BTC", 60, T0, Decimal(1), Decimal(2), Decimal(1), Decimal(2), Decimal(9))
+        Bar("005930", 60, T0, Decimal(1), Decimal(2), Decimal(1), Decimal(2), Decimal(9))
     )  # 중복 무시
-    bars = store.recent_bars("KRW-BTC", 60, 2)
+    bars = store.recent_bars("005930", 60, 2)
     assert [b.start_ts for b in bars] == [T0 + timedelta(minutes=1), T0 + timedelta(minutes=2)]
     assert bars[0].start_ts.tzinfo is UTC
 
     did = store.insert_decision(
         ts=T0,
         strategy_id="ma",
-        symbol="KRW-BTC",
+        symbol="005930",
         bar_ts=T0,
         action="BUY",
         reason="golden",
         inputs={"f": Decimal("1.5")},
     )
     store.update_decision_risk(did, "REJECTED", "max order", None)
-    store.record_risk_event("STALE_QUOTE", T0, symbol="KRW-BTC", detail={"age": Decimal(9)})
+    store.record_risk_event("STALE_QUOTE", T0, symbol="005930", detail={"age": Decimal(9)})
 
     assert store.get_engine_state("killswitch") is None
     store.set_engine_state("killswitch", {"halted": True, "reason": "test"}, T0, "cli")
@@ -202,16 +202,3 @@ def test_instance_lock_is_exclusive(mysql_url: str) -> None:
         b.release()
         e1.dispose()
         e2.dispose()
-
-
-def test_decision_exists_by_strategy_symbol_and_bar(store: SqlTradingStore) -> None:
-    """4시간봉 그림자(T2)가 재시작 뒤 같은 봉을 두 번 쓰지 않게 하는 조회."""
-    bar = T0 - timedelta(hours=4)
-    assert store.decision_exists("t2_ema4h", "KRW-BTC", bar) is False
-    store.insert_decision(
-        ts=T0, strategy_id="t2_ema4h", symbol="KRW-BTC", bar_ts=bar, action="HOLD", reason="t", inputs={}
-    )
-    assert store.decision_exists("t2_ema4h", "KRW-BTC", bar) is True
-    assert store.decision_exists("t2_ema4h", "KRW-ETH", bar) is False
-    assert store.decision_exists("c2_momentum", "KRW-BTC", bar) is False
-    assert store.decision_exists("t2_ema4h", "KRW-BTC", bar + timedelta(hours=4)) is False

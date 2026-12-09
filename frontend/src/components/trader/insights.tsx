@@ -221,9 +221,8 @@ function riskGroup(d: TraderDecision): (typeof RISK_GROUPS)[number]["key"] {
   return "NONE";
 }
 
-/** 거래일(KST 09:00 ~ 다음 날 08:59) 24시간, 1시간 칸 */
-const DAY_START_MIN = 9 * 60;
-const HOUR_BUCKETS = Array.from({ length: 24 }, (_, i) => (DAY_START_MIN + i * 60) % (24 * 60));
+/** 09:00 ~ 15:30, 30분 칸 */
+const SESSION_BUCKETS = Array.from({ length: 13 }, (_, i) => 9 * 60 + i * 30);
 
 export function DecisionSummary({ decisions }: { decisions: TraderDecision[] | null }) {
   const list = decisions ?? [];
@@ -240,9 +239,10 @@ export function DecisionSummary({ decisions }: { decisions: TraderDecision[] | n
   const series: BarSeries[] = actions.map((a) => ({ key: a, label: actionLabel(a), tone: ACTION_TONE[a] }));
   const bucketOf = (d: TraderDecision) => {
     if (!d.ts) return -1;
-    return Math.floor((((kstMinutes(d.ts) - DAY_START_MIN) % 1440) + 1440) % 1440 / 60);
+    const m = kstMinutes(d.ts);
+    return m < SESSION_BUCKETS[0] ? -1 : Math.min(SESSION_BUCKETS.length - 1, Math.floor((m - SESSION_BUCKETS[0]) / 30));
   };
-  const values = actions.map((a) => HOUR_BUCKETS.map((_, b) => count((d) => d.action === a && bucketOf(d) === b)));
+  const values = actions.map((a) => SESSION_BUCKETS.map((_, b) => count((d) => d.action === a && bucketOf(d) === b)));
   const label = (m: number) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
   const days = new Set(list.filter((d) => d.ts).map((d) => KST_DATE.format(new Date(d.ts!)))).size;
   const scope = `아래 목록 ${list.length}건${days > 1 ? ` · ${days}일` : ""}`;
@@ -260,15 +260,15 @@ export function DecisionSummary({ decisions }: { decisions: TraderDecision[] | n
           empty="판단 기록이 없습니다."
         />
       </Section>
-      <Section title="시간대별 판단 (1시간, KST)" className="lg:col-span-2" aside={<span className="text-[11px] text-fg-subtle">{scope} · 날짜 무관</span>}>
+      <Section title="시간대별 판단 (30분)" className="lg:col-span-2" aside={<span className="text-[11px] text-fg-subtle">{scope} · 날짜 무관</span>}>
         <Legend className="mb-2" series={series.map((s, k) => ({ ...s, value: values[k].reduce((a, v) => a + v, 0) }))} />
         <CountBars
           title="시간대별 판단"
-          categories={HOUR_BUCKETS.map((m) => ({ key: String(m), label: label(m), hint: `~ ${label((m + 60) % 1440)}` }))}
+          categories={SESSION_BUCKETS.map((m) => ({ key: String(m), label: label(m), hint: `~ ${label(m + 30)}` }))}
           series={series}
           values={values}
-          xLabelEvery={3}
-          empty="판단 기록이 없습니다."
+          xLabelEvery={2}
+          empty="정규장 판단 기록이 없습니다."
         />
       </Section>
     </div>
@@ -335,12 +335,12 @@ export function PerformanceChart({ list }: { list: TraderPerformanceRow[] }) {
 
 /** 종류 색은 종류마다 고정 (상위 4개 + 그 밖) */
 const CATEGORY_TONE: Record<string, Tone> = {
-  decision: SERIES[2],
   trade: SERIES[0],
   order: SERIES[1],
   risk: SERIES[2],
   control: SERIES[3],
   settings: SERIES[3],
+  universe: SERIES[4],
   system: SERIES[4],
   data: SERIES[4],
 };

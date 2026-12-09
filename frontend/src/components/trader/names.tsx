@@ -3,14 +3,10 @@
 import { createContext, useContext } from "react";
 
 /**
- * 마켓 코드 → 이름 ("비트코인 KRW-BTC"). 이름을 모르는 마켓은 코드만 보인다.
+ * 종목 코드 → 이름. 대시보드가 오늘의 종목(status.universe)에서 채워 내려준다.
+ * 이름을 모르는 종목은 코드만 보인다.
  */
-export const COIN_NAMES: Record<string, string> = {
-  "KRW-BTC": "비트코인",
-  "KRW-ETH": "이더리움",
-};
-
-const Ctx = createContext<Record<string, string>>(COIN_NAMES);
+const Ctx = createContext<Record<string, string>>({});
 
 export const SymbolNamesProvider = Ctx.Provider;
 
@@ -19,7 +15,7 @@ export function useSymbolName(): (symbol: string | null | undefined) => string |
   return (symbol) => (symbol ? (names[symbol] ?? null) : null);
 }
 
-/** "비트코인 KRW-BTC" — 이름이 없으면 코드만 */
+/** "삼성전자 005930" — 이름이 없으면 코드만 */
 export function SymbolText({ symbol, className }: { symbol: string | null | undefined; className?: string }) {
   const name = useSymbolName()(symbol);
   if (!symbol) return <span className={className}>—</span>;

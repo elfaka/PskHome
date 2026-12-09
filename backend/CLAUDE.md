@@ -43,7 +43,6 @@ src/
     ├── jsonprettier/           # /api/json/**       (공개)
     ├── pspost/                 # /api/posts/**      (공개)
     ├── stocksim/               # /api/stocksim/**   (공개) 모의투자 — 아래 '모의투자 모듈' 참고
-    ├── crypto/                 # /api/crypto/**     (공개) 코인 시세 (업비트 공개 API, 읽기 전용) — 자동매매 엔진·검증용
     ├── trader/                 # /api/trader/**     자동매매 본인 전용 (ID/비밀번호) — 아래 '자동매매 로그인' 참고
     └── survey/                 # /api/auth/**, /api/oauth2/**, /api/forms/**
 ```
@@ -122,7 +121,6 @@ Google Cloud Console 의 "승인된 리디렉션 URI" 와 묶여 있어서 마�
 | `TOSS_API_BASE_URL` | `https://openapi.tossinvest.com` | |
 | `DART_API_KEY` | (없음) | OpenDART. 없으면 재무 지표(PER·PBR 등)만 빠지고 나머지는 동작 |
 | `DART_API_BASE_URL` | `https://opendart.fss.or.kr/api` | |
-| `UPBIT_API_BASE_URL` | `https://api.upbit.com/v1` | 업비트 공개 시세 (자동매매 코인 시험용 일봉). 키 불필요 |
 | `CBOE_API_BASE_URL` | `https://cdn-api.cboe.com/api/global` | Cboe 공개 데이터 (VIX). 키 불필요. 로컬 확인 때 가짜 서버로 바꿀 수 있다 |
 | `TRADER_ADMIN_USERNAME` / `TRADER_ADMIN_PASSWORD_HASH` | (없음) | `/trader` 본인 계정. 없으면 로그인 항상 실패. 해시는 `npm run trader:hash-password` |
 | `TRADER_TOTP_SECRET` | (없음) | 2단계 인증 비밀키(base32). 있으면 로그인·재개·전략 켜기·설정 변경에 6자리 코드. 만들기 `npm run trader:totp-setup` |
@@ -131,16 +129,6 @@ Google Cloud Console 의 "승인된 리디렉션 URI" 와 묶여 있어서 마�
 **시크릿은 전부 optional 이다.** 하나가 없다고 프로세스 부팅을 막지 않고,
 해당 시크릿을 쓰는 엔드포인트만 런타임에 실패한다.
 (예: Google 시크릿이 없어도 JSON Prettier / PS Post 는 동작한다)
-
-## 코인 시세 모듈 (`modules/crypto/`)
-
-| 파일 | 역할 |
-|---|---|
-| `upbit/upbitClient.ts` | 업비트 공개 시세 — 일봉·1분봉·최근 체결·호가 조회만 (키 없음, 주문·자산 API 없음). 429 는 `[upbit] 429 rate limited: <경로>` 로그 + 503 |
-| `throttle.ts` | 모든 crypto 조회가 함께 쓰는 업비트 호출 간격 (`upbitThrottle` 120ms — 서버 공인 IP 기준 한도 보호, 테스트는 0) |
-| `cryptoHistory.service.ts` | 원화 일봉 한 페이지 `GET /api/crypto/:market/history?to=` (KRW-BTC·KRW-ETH 만, 200개, 오래된 것부터, 값은 문자열, KST 09:00 봉). 최신 페이지만 60초 캐시, 과거 페이지는 남기지 않는다 |
-| `cryptoMarket.service.ts` | 엔진 실시세: `/crypto/:market/trades`(최근 체결 50건, 체결 번호·UTC 시각·방향, 1초 캐시) · `/orderbook`(최우선부터, 1초 캐시) · `/candles?to=`(1분봉 200개, 지표 미리 채우기, 최신만 20초 캐시) |
-| `crypto.router.ts` | `/api/crypto/**` (공개, GET 만) |
 
 ## 모의투자 모듈 (`modules/stocksim/`)
 
@@ -159,6 +147,9 @@ Google Cloud Console 의 "승인된 리디렉션 URI" 와 묶여 있어서 마�
 | `investorFlow.service.ts` | 투자자 동향 확장 — 장중 외국인·기관 수급 스냅샷(서버가 모음), 투자자별 순매수·순매도 상위 종목 |
 | `market.service.ts` | 코스피·코스닥 지수(토스 시장 지표 API), 시장 투자자별 매매대금, 자체 계산 공포·탐욕 지수 |
 | `stockSim.service.ts` | 가상 매매 규칙 (시장가, 체결가=서버가 조회한 현재가) |
+| `history.service.ts` | 1분봉·일봉(`interval=1m|1d`, 기본 1m) 과거 기록 한 페이지(`before`, 최대 200개, 값은 문자열) — 자동매매 학습·스윙 검증 데이터 수집용. 종목은 `historyThrottle`, 지수는 `marketThrottle`, 과거 페이지 1시간 캐시 |
+| `marketData.service.ts` `getShares` | `GET /api/stocksim/shares?symbols=` 발행주식수·시장 구분 최대 200종목(토스 종목 정보 한 번, 묶음별 하루 캐시) — 자동매매 3a 근사 시가총액 수집용 (`trader swing shares`) |
+| `flowHistory.service.ts` | 투자자 동향·공매도 일별 과거 기록 한 페이지(`/stocks/:symbol/investors/history`·`/short-selling/history`, `until=YYYY-MM-DD`, 최대 100일, 오래된 것부터, 값은 문자열) — 팩터 검증 수집용. 매매동향 한도를 화면·장중 수집과 나눠 쓰므로 `flowHistoryThrottle`(300ms). 최신 페이지만 60초 캐시, 과거 페이지는 남기지 않는다(`TtlCache` 는 만료 항목을 지우지 않는다) |
 
 - 추천은 교육용 신호다. 응답의 `disclaimer` 를 화면에 항상 보여준다.
 - 지표·점수 규칙을 바꾸면 `analysis.service.ts` 상단 표, 항목 설명·점수 기준표(`analysis.guide.ts`), `analysis.service.test.ts` 를 함께 고친다.
@@ -194,11 +185,11 @@ Google Cloud Console 의 "승인된 리디렉션 URI" 와 묶여 있어서 마�
 - IP 별 15분 5회, 전체 15분 20회 실패하면 429. `trust proxy` 라 IP 는 위조될 수 있어 전체 제한을 둔다 (카운터는 프로세스 메모리)
 - 로그인 시 세션 ID 를 재발급한다(세션 고정 방지). 같은 쿠키의 Google 로그인(`session.passport`)은 옮겨 담는다
 - trader 로그인은 `session.trader` 에만 있다. Google 로그인으로는 `/api/trader/**` 를 통과할 수 없다
-- 매매 엔진은 Python(`../trader/`)이다 — **코인(업비트 원화) 자동매매로 전환 중** (`docs/crypto-transition-plan.md`).
-  엔진은 이 백엔드의 **`/api/crypto/**` 공개 GET 으로 시세를 읽는다** (`/crypto/:market/trades`·`/orderbook`·`/candles`, 검증용 일봉 `/history`).
-  **이 응답 형태(필드 이름·시각의 오프셋 포함 ISO 형식·값은 문자열)를 바꾸면 엔진이 깨진다** — `trader/src/trader/marketdata/backend_client.py` 와 그 테스트를 함께 고친다.
-  엔진은 거래소 키를 갖지 않는다. 업비트 호출 한도(서버 공인 IP 기준)는 이 백엔드의 간격·캐시가 지킨다.
-  주식 시절에 엔진·검증용으로 붙였던 stocksim 조회(과거 1분봉·일봉, 수급·공매도 과거, 발행주식수, 종목군 목록)는 지웠다 (`archive/stock-trader`).
+- 매매 엔진은 Python(`../trader/`)이다. 엔진은 이 백엔드의 **stocksim 공개 GET 엔드포인트로 실시세를 읽는다**
+  (`/api/stocksim/trades/:symbol`, `/orderbook/:symbol`, `/stocks/:symbol/investors/intraday`, `/stocks/:symbol/overview`, `/market`,
+  `/rankings/investors`, `/chart/:symbol`, 학습 데이터 수집용 `/history/:symbol`·`/market/:symbol/history`, 스윙 검증 종목군 `/universe`, 3a 발행주식수 `/shares`).
+  **이 응답 형태(필드 이름·시각의 오프셋 포함 ISO 형식)를 바꾸면 엔진이 깨진다** — `trader/src/trader/marketdata/` 와 그 테스트를 함께 고친다.
+  엔진은 토스 키를 갖지 않으므로 토스 호출 한도는 이 백엔드의 캐시가 함께 지킨다. stocksim 주문 API 는 엔진이 쓰지 않는다.
 - **2단계 인증 (TOTP, `totp.ts`)**: RFC 6238 (SHA1·6자리·30초, ±1스텝, 같은 스텝 재사용 금지). 라이브러리 없이 node:crypto 로 구현.
   - `TRADER_TOTP_SECRET` 이 있으면 로그인에 `code` 필요 (실패 응답은 비밀번호 오류와 같은 `LOGIN_FAILED`). 로그인 직후 5분은 step-up 으로 친다
   - `POST /api/trader/auth/step-up {code}` → 5분 동안 위험이 커지는 조작 허용 (`session.trader.stepUpAt`). 틀린 코드도 로그인 실패 제한에 들어간다
@@ -217,22 +208,18 @@ Google Cloud Console 의 "승인된 리디렉션 URI" 와 묶여 있어서 마�
   운영은 Cloudflare → traefik 을 거쳐 Host 가 그대로 오지 않을 수 있다 (요청 주소만 비교하면 운영에서 step-up·조작이 전부 403 이었다).
   막히면 `[trader] BAD_ORIGIN {...}` 로그에 Origin·Host·X-Forwarded-*·Content-Type 이 남는다.
 - **조회 API** (`traderStatus.service.ts`): `status`(상태 신호·킬스위치·스위치·설정·알림) · `equity`(일별 추이 + MDD, SQL 창 함수) ·
-  `strategies`(오늘 집계·최근 판단 40개) · `activity`(체결·주문 실패·위험 이벤트·**주간 판단**을 시간순으로 — 주간 판단은 거래가 없어도 C2 판단마다 한 줄, 같은 주 그림자 C1·C3 목표를 덧붙인다, `source/category = decision`).
+  `strategies`(오늘 집계·최근 판단 40개) · `activity`(체결·주문 실패·위험 이벤트를 시간순으로).
   활동 항목은 `category`·한글 `title`·`detail`·`code`(위험 관리 거부)·`strategyId`·`by`·`diff`(설정 키·전·후)·`groupKey`(연달아 같은 내용 묶기)를 준다 (`describeEvent`).
   새 위험 이벤트 종류를 엔진에 추가하면 `describeEvent` 에 한글 설명을 넣는다. `decisions` 는 점수 항목(`parts`)·이동평균(`ma`)·무효 조건(`invalidation`)도 준다.
-  **코인(업비트 원화, P4)**: 24시간 시장이라 장 구간이 없다. 시세 끊김 경고(`QUOTE_STALE`)는 엔진이 도는 동안 언제든 1분 넘게 시세가 없으면 낸다.
-  **거래일·"오늘"은 KST 09:00 (= UTC 자정) 에 바뀐다** (엔진 `trader.market.trade_date` 와 같다) — SQL 은 `CAST(UTC_DATE() AS DATETIME)`·`DATE(ts)`, `+09:00` 변환을 쓰지 않는다.
-  `status.tradeDate`(거래일)·`status.symbols`(엔진이 보는 마켓, `settings_effective.info.symbols`, 없으면 상태 신호의 시세 마켓).
-  운영 설정 키는 엔진 `control.TUNABLE` 과 같다 (테스트가 순서까지 비교): 비중 한도 `risk_max_symbol_weight`·`risk_max_total_weight`(0 초과 1 이하, 종목 ≤ 전체), `risk_max_open_positions`(비우면 제한 없음).
-  주식 시절 키(`entry_cutoff`·`eod_exit`·`universe_*`)는 저장할 때·되돌릴 때 버린다 (엔진이 모르는 키는 거부한다). DB 설정에 없는 새 키는 엔진 적용값으로 채워 검증한다.
-  전략 ID 는 `^[a-z0-9_]{1,64}$` (`c2_momentum` 처럼 숫자가 있다).
+  장 구간 `marketPhase`: 09:00~15:20 정규장 · 15:20~15:30 마감 동시호가(체결이 없다) · 그 밖. 시세 끊김 경고(`QUOTE_STALE`)는 정규장에서만 낸다.
+  `status.universe`: 엔진의 오늘 볼 종목(engine_state `universe` — 자동 선정 결과·제외 사유) + `watching`(지금 시세를 보는 종목, 목록 밖 보유 포함).
+  운영 설정에 종목 선정(`universe_mode`·`universe_max_symbols`·`universe_pinned`)과 `risk_max_open_positions` 가 있다 — DB 설정에 없는 새 키는 엔진 적용값으로 채워 검증한다.
 - **그래프·지표 API** (`traderCharts.service.ts`, 조회만):
-  `chart?symbol=&interval=60|300`(그 마켓 봉이 있는 마지막 거래일(KST 09:00 부터 24시간)의 봉·VWAP/SMA20 선·체결·신호·보유 시 손절/목표가(주간 리밸런싱 보유는 null)·최신 지표와 VWAP 괴리) ·
-  `weekly`(주간 목표 비중 판단 — 전략(c2_momentum·c1_trend·c3_vol)·마켓마다 최근 12건: 목표 비중·28일 수익률·판단 때 비중·late·위험 관리 결과, 다음 판단 시각 = 다음 월요일 09:00 KST) ·
+  `chart?symbol=&interval=60|300`(그 종목 봉이 있는 마지막 KST 거래일의 봉·VWAP/SMA20 선·체결·신호·보유 시 손절/목표가·최신 지표와 VWAP 괴리) ·
+  `scores?symbol=`(점수 전략 합계·가격/맥락/이슈 점수 추이, 기준선, 최신 항목별 점수) ·
   `stats`(오늘 체결·비용, 청산된 거래(보유 0→0)의 승률·평균 손익, 실현/평가 손익, 계획 손익비, 오늘 위험 관리 거부 사유별 건수).
-  symbol 은 업비트 원화 마켓 코드 `^KRW-[A-Z0-9]{2,10}$`(엔진 `market.SYMBOL_PATTERN` 과 같다), interval 은 60·300 만 받는다(그 외 400). 차트 마켓 목록에서도 이 형식이 아닌 예전 주식 봉은 뺀다.
-  봉 구간은 `TIMESTAMPDIFF` 로 나눈다 (`UNIX_TIMESTAMP` 는 세션 시간대를 탄다). `equity` 는 점마다 `drawdown` 과 `current` 를 준다.
-  주식 시절 점수 추이(`scores`)·종목 선정(`universe`)·시장 폭 이벤트는 지웠다 (P4).
+  symbol 은 영숫자 16자, interval 은 60·300 만 받는다(그 외 400). 봉 구간은 `TIMESTAMPDIFF` 로 나눈다 (`UNIX_TIMESTAMP` 는 세션 시간대를 탄다).
+  기준선 `SCORE_THRESHOLDS` 는 엔진 `scoring/combine.py` 의 `CombinationRule` 기본값과 같아야 한다. `equity` 는 점마다 `drawdown` 과 `current` 를 준다.
 - **대시보드 API** (`/api/trader/summary|orders|fills|decisions|performance|risk-events`, 모두 trader 로그인 필요):
   엔진 DB 를 `trader_web` 계정으로 조회한다 (`traderDb.ts`, mariadb 풀, `TRADER_DATABASE_URL`).
   - 조회 서비스(`traderDashboard`·`traderStatus`·`traderCharts`)는 SELECT(·WITH) 만 쓴다 (테스트가 검사한다). 쓰기는 `withTraderTx` 를 쓰는 `traderControl` 에만 둔다

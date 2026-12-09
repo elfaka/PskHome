@@ -10,20 +10,10 @@ import pytest
 from pydantic import ValidationError
 
 from tests.conftest import BASE_SETTINGS, make_settings
-from trader.clock import SimClock, ensure_utc, from_db, to_db
+from trader.clock import SimClock, ensure_utc, from_db, kst_trade_date, to_db
 from trader.config import Settings
 from trader.logging_setup import JsonFormatter, SecretMaskingFilter, mask_text
-from trader.market import (
-    day_start,
-    floor_qty,
-    price_against_us,
-    round_to_tick,
-    tick_size,
-    trade_date,
-    valid_qty,
-    valid_symbol,
-)
-from trader.money import D, round_cash
+from trader.money import D, floor_shares, round_cash, round_price_against_us
 
 # ── money ────────────────────────────────────────────────────────────────
 
@@ -42,61 +32,24 @@ def test_D_rejects_float() -> None:
 def test_round_cash_modes() -> None:
     assert round_cash(Decimal("149.9"), "down") == Decimal(149)
     assert round_cash(Decimal("149.5"), "half_up") == Decimal(150)
-    assert round_cash(Decimal("50.12345"), "down", 4) == Decimal("50.1234")  # 업비트 원 미만 수수료
 
 
-# ── market (업비트 원화) ──────────────────────────────────────────────────
+def test_round_price_against_us() -> None:
+    assert round_price_against_us(Decimal("70035.1"), buying=True) == Decimal(70036)
+    assert round_price_against_us(Decimal("70035.9"), buying=False) == Decimal(70035)
 
 
-def test_trade_date_changes_at_kst_0900() -> None:
-    # KST 08:59 는 전날 거래일, 09:00 부터 그날 거래일 (업비트 일봉 경계)
-    assert trade_date(datetime(2026, 11, 25, 23, 59, tzinfo=UTC)) == date(2026, 11, 25)  # KST 11-26 08:59
-    assert trade_date(datetime(2026, 11, 26, 0, 0, tzinfo=UTC)) == date(2026, 11, 26)  # KST 11-26 09:00
-    assert trade_date(datetime(2026, 11, 25, 15, 30, tzinfo=UTC)) == date(
-        2026, 11, 25
-    )  # KST 자정 넘어도 같은 날
-    assert day_start(date(2026, 11, 26)) == datetime(2026, 11, 26, 0, 0, tzinfo=UTC)
-
-
-@pytest.mark.parametrize(
-    "price, tick",
-    [
-        ("150000000", "1000"),
-        ("2000000", "1000"),
-        ("1999999", "500"),
-        ("700000", "100"),
-        ("250000", "50"),
-        ("50000", "10"),
-        ("5000", "1"),
-        ("500", "0.1"),
-        ("50", "0.01"),
-        ("5", "0.001"),
-        ("0.5", "0.0001"),
-    ],
-)
-def test_upbit_krw_tick_table(price: str, tick: str) -> None:
-    assert tick_size(Decimal(price)) == Decimal(tick)
-
-
-def test_round_to_tick_and_price_against_us() -> None:
-    assert round_to_tick(Decimal("100000001"), up=True) == Decimal(100_001_000)
-    assert round_to_tick(Decimal("100000999"), up=False) == Decimal(100_000_000)
-    assert price_against_us(Decimal("2279500.5"), buying=True) == Decimal(2_280_000)
-    assert price_against_us(Decimal("2279500.5"), buying=False) == Decimal(2_279_000)
-
-
-def test_quantity_has_8_decimals() -> None:
-    assert floor_qty(Decimal("0.123456789")) == Decimal("0.12345678")
-    assert valid_qty(Decimal("0.00000001")) and not valid_qty(Decimal("0.000000001"))
-    assert not valid_qty(Decimal(0))
-
-
-def test_symbols_are_krw_markets() -> None:
-    assert valid_symbol("KRW-BTC") and valid_symbol("KRW-ETH")
-    assert not valid_symbol("005930") and not valid_symbol("BTC-KRW") and not valid_symbol("krw-btc")
+def test_floor_shares() -> None:
+    assert floor_shares(Decimal("14.99")) == Decimal(14)
 
 
 # ── clock ────────────────────────────────────────────────────────────────
+
+
+def test_kst_trade_date_crosses_midnight() -> None:
+    # UTC 15:30 = KST 다음날 00:30
+    assert kst_trade_date(datetime(2026, 11, 25, 15, 30, tzinfo=UTC)) == date(2026, 11, 26)
+    assert kst_trade_date(datetime(2026, 11, 25, 14, 59, tzinfo=UTC)) == date(2026, 11, 25)
 
 
 def test_naive_datetime_rejected() -> None:
@@ -132,11 +85,8 @@ def test_fees_have_no_default(missing: str) -> None:
 
 
 def test_settings_parse_symbols_and_hide_secret() -> None:
-    assert make_settings().symbols == ["KRW-BTC", "KRW-ETH"]  # 기본
-    s = make_settings(symbols="KRW-BTC, KRW-ETH")
-    assert s.symbols == ["KRW-BTC", "KRW-ETH"]
-    with pytest.raises(ValidationError):
-        make_settings(symbols="005930")  # 주식 종목 코드는 받지 않는다
+    s = make_settings(symbols="005930, 000660")
+    assert s.symbols == ["005930", "000660"]
     assert "test-password" not in repr(s)
     assert s.secret_values() == ["test-password"]
     assert isinstance(s.commission_rate_buy, Decimal)
@@ -155,9 +105,9 @@ def test_only_paper_mode_exists() -> None:
 def test_settings_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
     for k, v in BASE_SETTINGS.items():
         monkeypatch.setenv(f"TRADER_{k.upper()}", str(v))
-    monkeypatch.setenv("TRADER_SYMBOLS", "KRW-BTC,KRW-XRP")
+    monkeypatch.setenv("TRADER_SYMBOLS", "005930,035720")
     s = Settings(_env_file=None)  # type: ignore[call-arg]
-    assert s.symbols == ["KRW-BTC", "KRW-XRP"]
+    assert s.symbols == ["005930", "035720"]
     assert s.slippage_bps == Decimal(5)
 
 
@@ -189,10 +139,3 @@ def test_logger_masks_args_fields_and_exceptions() -> None:
     assert payload["msg"] == "pw=***"
     assert payload["k"] == "***"
     assert "+09:00" in payload["ts"]
-
-
-def test_upbit_feed_needs_realtime_pace() -> None:
-    with pytest.raises(ValidationError):
-        make_settings(feed="upbit", pace="fast")
-    s = make_settings(feed="upbit", pace="realtime")
-    assert s.upbit_poll_seconds == Decimal(2) and s.backend_base_url == "https://elfaka.kr"

@@ -13,7 +13,7 @@ def bar(
 ) -> Bar:
     c = Decimal(close)
     return Bar(
-        "KRW-BTC",
+        "005930",
         60,
         T0 + timedelta(minutes=i),
         c,

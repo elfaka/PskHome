@@ -1,7 +1,6 @@
 name: trader
 
-# 자동매매 엔진 (1단계: 가상매매, 업비트 원화 KRW-BTC·KRW-ETH). MySQL 은 새로 띄우지 않고 기존 pskhome-db-1 을 같은 네트워크로 쓴다.
-# 코인 엔진의 DB 는 trader_crypto 다 (trader.env 의 DB 주소). 주식 시절 DB trader 는 보존만 한다.
+# 자동매매 엔진 (1단계: 가상매매). MySQL 은 새로 띄우지 않고 기존 pskhome-db-1 을 같은 네트워크로 쓴다.
 #
 # 접속 정보는 같은 폴더의 trader.env 에서 읽는다. 이 파일은 서버에서 직접 만들고 git 에 올리지 않는다.
 # (be/fe 배포는 server/.env 를 매번 덮어쓰므로 파일을 분리했다)
@@ -36,11 +35,10 @@ services:
     mem_limit: 256m
     environment:
       TRADER_MODE: paper
-      # 업비트 공개 시세를 같은 네트워크의 백엔드(/api/crypto, GET 만)를 거쳐 읽는다. 엔진은 거래소 키를 갖지 않는다
-      # 주간 전략의 일봉(/api/crypto/:market/history)도 같은 백엔드에서 받는다
-      TRADER_FEED: upbit
+      # 실시세는 같은 네트워크의 백엔드(stocksim)를 거쳐 읽기만 한다. 엔진은 토스 키를 갖지 않는다
+      TRADER_FEED: stocksim
       TRADER_PACE: realtime
-      TRADER_BACKEND_BASE_URL: http://pskhome-be-1:8080
+      TRADER_STOCKSIM_BASE_URL: http://pskhome-be-1:8080
       TRADER_LOG_JSON: "true"
     stop_grace_period: 30s
 

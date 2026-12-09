@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal
+from decimal import ROUND_CEILING, ROUND_DOWN, ROUND_FLOOR, ROUND_HALF_UP, Decimal
 from typing import Literal
 
 # DB 컬럼 정밀도와 맞춘다 (migrations 참고)
 AMOUNT_PLACES = Decimal("0.0001")  # DECIMAL(20,4): 금액·가격
-QTY_PLACES = Decimal("0.00000001")  # DECIMAL(28,8): 수량 (코인 소수 8자리, 마이그레이션 0003)
+QTY_PLACES = Decimal("0.000001")  # DECIMAL(20,6): 수량
 RATE_PLACES = Decimal("0.00000001")  # DECIMAL(10,8): 비율
 
 RoundingMode = Literal["down", "half_up"]
@@ -44,6 +44,17 @@ def q_qty(value: Decimal) -> Decimal:
 
 
 def round_cash(value: Decimal, mode: RoundingMode, places: int = 0) -> Decimal:
-    """수수료·세금을 정해진 자릿수로 반올림한다. 규칙(절사/반올림)은 설정값으로 받는다."""
+    """수수료·세금을 원 단위 등으로 반올림한다. 규칙(절사/반올림)은 설정값으로 받는다."""
     exp = Decimal(1).scaleb(-places)
     return value.quantize(exp, rounding=ROUND_DOWN if mode == "down" else ROUND_HALF_UP)
+
+
+def round_price_against_us(price: Decimal, *, buying: bool, places: int = 0) -> Decimal:
+    """체결가를 호가 자릿수로 맞출 때 보수적으로(내게 불리하게) 올림/내림한다."""
+    exp = Decimal(1).scaleb(-places)
+    return price.quantize(exp, rounding=ROUND_CEILING if buying else ROUND_FLOOR)
+
+
+def floor_shares(value: Decimal) -> Decimal:
+    """정수 주식 수로 내림."""
+    return value.to_integral_value(rounding=ROUND_FLOOR)

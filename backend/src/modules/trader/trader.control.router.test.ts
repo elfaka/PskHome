@@ -104,18 +104,18 @@ describe("trader 2FA and control routes", () => {
     const resume = await agent.post("/api/trader/control/resume").set("Origin", ORIGIN).send({});
     expect(resume.status).toBe(403);
     expect(resume.body.error.code).toBe("STEP_UP_REQUIRED");
-    const on = await agent.post("/api/trader/control/strategies/c2_momentum").set("Origin", ORIGIN).send({ enabled: true });
+    const on = await agent.post("/api/trader/control/strategies/ma_cross").set("Origin", ORIGIN).send({ enabled: true });
     expect(on.status).toBe(403);
     const put = await agent.put("/api/trader/control/settings").set("Origin", ORIGIN).send({ values: { slippage_bps: "6" } });
     expect(put.status).toBe(403);
 
     const halt = await agent.post("/api/trader/control/halt").set("Origin", ORIGIN).send({ reason: "점검" });
     expect(halt.status).toBe(200);
-    const off = await agent.post("/api/trader/control/strategies/c2_momentum").set("Origin", ORIGIN).send({ enabled: false });
+    const off = await agent.post("/api/trader/control/strategies/ma_cross").set("Origin", ORIGIN).send({ enabled: false });
     expect(off.status).toBe(200);
     expect(calls.list).toEqual([
       ["halt", "점검", "web:owner"],
-      ["strategy", "c2_momentum", false, "web:owner"],
+      ["strategy", "ma_cross", false, "web:owner"],
     ]);
 
     const bad = await agent.post("/api/trader/auth/step-up").set("Origin", ORIGIN).send({ code: "000000" });

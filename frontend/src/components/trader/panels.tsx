@@ -10,8 +10,8 @@ import {
   getTraderFills,
   getTraderOrders,
   getTraderPerformance,
+  getTraderScores,
   getTraderStats,
-  getTraderWeekly,
   traderSetStrategy,
   type ChartInterval,
   type TraderActivity,
@@ -28,7 +28,7 @@ import { errorMessage } from "@/lib/errorMessage";
 import { TONE_TEXT } from "@/lib/stocksim/format";
 import { usePolling } from "@/lib/stocksim/usePolling";
 import { Select } from "@/components/ui/Field";
-import { formatDec, formatKst, formatQty, formatRatioPct, signOf } from "@/lib/trader/decimal";
+import { formatDec, formatKst, formatRatioPct, signOf } from "@/lib/trader/decimal";
 import {
   actionLabel,
   actionTone,
@@ -46,14 +46,17 @@ import {
 } from "@/lib/trader/labels";
 import { formatSettingValue, settingMeta } from "@/lib/trader/settingsMeta";
 
-import { COIN_NAMES, SymbolText } from "./names";
+import { SymbolText, useSymbolName } from "./names";
 import { useStepUp } from "./stepUp";
 import {
   EquitySection,
   IndicatorCards,
   RejectionSection,
+  ScorePartsCard,
+  ScoreTrendSection,
   StatsRow,
   SymbolChartSection,
+  UniverseStrip,
 } from "./charts";
 import {
   ActivitySummary,
@@ -66,7 +69,6 @@ import {
 } from "./insights";
 import { DataTable, Gauge, Kpi, num, Section, Signed, StatusDot, Switch, td, ago } from "./ui";
 import { px, Sparkline } from "./viz";
-import { WeeklySection } from "./weekly";
 
 const SIDE_TEXT: Record<string, string> = { BUY: "매수", SELL: "매도" };
 
@@ -89,9 +91,10 @@ export function OverviewPanel({
   const stats = usePolling("stats", getTraderStats, 15_000, "오늘 통계를 불러오지 못했습니다.");
   const s = summary;
 
-  // 종목 차트·지표는 같은 마켓을 본다 — 엔진이 보는 마켓 (trader.env 고정)
-  const configured = status?.symbols?.length ? status.symbols : status?.settings?.info?.symbols ?? [];
-  const names = COIN_NAMES;
+  // 종목 차트·지표·점수는 같은 종목을 본다
+  // 엔진이 지금 보는 종목 (자동 선정이면 그날 고른 종목 + 목록 밖 보유 종목)
+  const configured = status?.universe?.watching?.length ? status.universe.watching : status?.settings?.info?.symbols ?? [];
+  const names = Object.fromEntries((status?.universe?.symbols ?? []).filter((p) => p.name).map((p) => [p.symbol, p.name!]));
   const [picked, setPicked] = useState<string | null>(null);
   const [barInterval, setBarInterval] = useState<ChartInterval>(60);
   const symbol = picked ?? configured[0] ?? s?.positions[0]?.symbol ?? null;
@@ -101,7 +104,7 @@ export function OverviewPanel({
     15_000,
     "종목 차트를 불러오지 못했습니다."
   );
-  const weekly = usePolling("weekly", getTraderWeekly, 60_000, "주간 판단을 불러오지 못했습니다.");
+  const scores = usePolling(symbol ? `scores:${symbol}` : null, () => getTraderScores(symbol!), 30_000, "점수 추이를 불러오지 못했습니다.");
   const symbols = chart.data?.symbols.length ? chart.data.symbols : configured;
 
   return (
@@ -134,7 +137,7 @@ export function OverviewPanel({
 
       <StatsRow stats={stats.data} />
       {stats.error && <Alert>{stats.error}</Alert>}
-      <WeeklySection data={weekly.data} error={weekly.error} symbols={configured} />
+      <UniverseStrip universe={status?.universe} selected={symbol} onSelect={setPicked} />
 
       {/* 화면이 넓어질수록 열이 늘어난다 (lg 2 · xl 3 · 2xl 4). 빈칸은 뒤 카드가 채운다 */}
       <div className="grid grid-flow-row-dense gap-4 lg:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
@@ -149,7 +152,12 @@ export function OverviewPanel({
           onInterval={setBarInterval}
           names={names}
         />
-        <IndicatorCards className="lg:col-span-2 xl:col-span-1" ind={chart.data?.indicators ?? null} symbol={symbol} />
+        <div className="grid min-w-0 content-start gap-4 lg:col-span-2 lg:grid-cols-2 xl:col-span-1 xl:grid-cols-1">
+          <IndicatorCards ind={chart.data?.indicators ?? null} symbol={symbol} />
+          <ScorePartsCard scores={scores.data} />
+        </div>
+
+        <ScoreTrendSection className="lg:col-span-2" scores={scores.data} error={scores.error} />
         <EquitySection equity={equity.data} current={s?.equity ?? null} error={equity.error} />
         <AssetMixCard summary={s} />
         <TradeResultCard stats={stats.data} />
@@ -219,7 +227,7 @@ function PositionsSection({ summary: s }: { summary: TraderSummary | null }) {
             <td className={td}>
               <SymbolText symbol={p.symbol} />
             </td>
-            <td className={num}>{formatQty(p.qty)}</td>
+            <td className={num}>{formatDec(p.qty)}</td>
             <td className={num}>{formatDec(p.avgPrice)}</td>
             <td className={num} title={formatKst(p.lastPriceAt)}>
               {formatDec(p.lastPrice)}
@@ -351,7 +359,7 @@ export function StrategyList({
       </ul>
       {!compact && (
         <p className="text-[11px] text-fg-subtle">
-          막대: 초록 주문 승인 · 노랑 위험 관리 거부 · 파랑 그림자 신호 · 회색 꺼짐 · 빈칸 관망. 꺼도 손절·목표가 청산과 매도(주간 리밸런싱 매도 포함)는 계속 동작합니다.
+          막대: 초록 주문 승인 · 노랑 위험 관리 거부 · 파랑 그림자 신호 · 회색 꺼짐 · 빈칸 관망. 꺼도 손절·목표가·장마감 청산과 매도 신호는 계속 동작합니다.
           켜기는 2단계 인증이 필요합니다.
         </p>
       )}
@@ -381,8 +389,8 @@ export function TradesPanel({ summary }: { summary: TraderSummary | null }) {
                 <SymbolText symbol={o.symbol} />
               </td>
               <td className={cn(td, o.side === "BUY" ? TONE_TEXT.up : TONE_TEXT.down)}>{SIDE_TEXT[o.side] ?? o.side}</td>
-              <td className={num}>{formatQty(o.qty)}</td>
-              <td className={num}>{formatQty(o.filledQty)}</td>
+              <td className={num}>{formatDec(o.qty)}</td>
+              <td className={num}>{formatDec(o.filledQty)}</td>
               <td className={td}>{o.status}</td>
               <td className={cn(td, "text-fg-muted")}>{strategyLabel(o.strategyId)}</td>
             </tr>
@@ -420,9 +428,9 @@ export function TradesPanel({ summary }: { summary: TraderSummary | null }) {
                 <SymbolText symbol={o.symbol} />
               </td>
                 <td className={cn(td, o.side === "BUY" ? TONE_TEXT.up : TONE_TEXT.down)}>{SIDE_TEXT[o.side] ?? o.side}</td>
-                <td className={num}>{formatQty(o.qty)}</td>
+                <td className={num}>{formatDec(o.qty)}</td>
                 <td className={num}>
-                  {formatQty(o.filledQty)}
+                  {formatDec(o.filledQty)}
                   {o.avgFillPrice && <span className="text-fg-subtle"> @{formatDec(o.avgFillPrice)}</span>}
                 </td>
                 <td className={td}>
@@ -444,7 +452,7 @@ export function TradesPanel({ summary }: { summary: TraderSummary | null }) {
                 <SymbolText symbol={f.symbol} />
               </td>
                 <td className={cn(td, f.side === "BUY" ? TONE_TEXT.up : TONE_TEXT.down)}>{SIDE_TEXT[f.side] ?? f.side}</td>
-                <td className={num}>{formatQty(f.qty)}</td>
+                <td className={num}>{formatDec(f.qty)}</td>
                 <td className={num}>{formatDec(f.price)}</td>
                 <td className={num}>{formatDec(f.commission)}</td>
                 <td className={num}>{formatDec(f.tax)}</td>
@@ -730,7 +738,7 @@ function PerformanceSection({ rows, error }: { rows: TraderPerformanceRow[] | nu
   return (
     <Section title="신호 성과">
       <p className="mb-3 rounded-control bg-surface-2 px-3 py-2 text-[11px] text-fg-muted">
-        1분봉 신호가 난 뒤 5분·15분·30분·60분 시점에 가격이 <b className="font-medium text-fg">신호 방향으로</b> 얼마나 움직였는지입니다. 매수는 오르면 +,
+        신호가 난 뒤 5분·15분·30분·장마감 시점에 가격이 <b className="font-medium text-fg">신호 방향으로</b> 얼마나 움직였는지입니다. 매수는 오르면 +,
         매도·청산은 내리면 + 입니다. 승률은 + 로 끝난 비율, 최대 유리·불리는 그 사이 가장 좋았던·나빴던 폭의 평균입니다. 주문 여부와 상관없이 모든 신호를 평가합니다.
       </p>
       {error && <Alert className="mb-2">{error}</Alert>}
@@ -830,12 +838,12 @@ function PerformanceSection({ rows, error }: { rows: TraderPerformanceRow[] | nu
 const LEVEL_TEXT: Record<TraderActivity["level"], string> = { error: "오류", warn: "경고", info: "정보" };
 const LEVEL_DOT: Record<TraderActivity["level"], string> = { error: "bg-danger", warn: "bg-warning", info: "bg-fg-subtle" };
 const CATEGORY_TONE: Record<string, BadgeTone> = {
-  decision: "accent",
   trade: "success",
   order: "neutral",
   risk: "warning",
   control: "accent",
   settings: "info",
+  universe: "accent",
   system: "neutral",
   data: "warning",
 };
@@ -884,12 +892,20 @@ function DiffList({ diff }: { diff: NonNullable<TraderActivity["diff"]> }) {
 function ActivityRow({ run, compact }: { run: Run; compact: boolean }) {
   const [open, setOpen] = useState(false);
   const a = run.head;
+  const nameOf = useSymbolName();
   const n = run.items.length;
   const oldest = run.items[n - 1];
   const cat = categoryOf(a);
   let title = a.title ?? a.message;
   if (a.code) title = `${title} — ${REJECT_TEXT[a.code] ?? a.code}`;
-  const detail = a.detail ?? null;
+  let detail = a.detail ?? null;
+  if (a.category === "universe" && detail) {
+    detail = detail
+      .split(",")
+      .map((s) => s.trim())
+      .map((s) => (nameOf(s) ? `${nameOf(s)}(${s})` : s))
+      .join(", ");
+  }
   const actor = actorLabel(a.by);
   return (
     <li className={cn("relative flex min-w-0 gap-3 rounded-control", compact ? "py-1.5" : "px-1 py-2.5 hover:bg-surface-hover/60")}>
@@ -969,7 +985,7 @@ export function ActivityList({ items, compact = false, grouped = true }: { items
   );
 }
 
-const CATEGORY_FILTERS = ["decision", "trade", "order", "risk", "control", "settings", "system", "data"] as const;
+const CATEGORY_FILTERS = ["trade", "order", "risk", "control", "settings", "universe", "system", "data"] as const;
 
 export function ActivityPanel() {
   const [level, setLevel] = useState<"all" | TraderActivity["level"]>("all");

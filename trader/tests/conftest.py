@@ -18,7 +18,7 @@ BASE_SETTINGS: dict[str, Any] = {
     "paper_initial_cash": "10000000",
     "commission_rate_buy": "0.00015",
     "commission_rate_sell": "0.00015",
-    "sell_tax_rate": "0",  # 코인 매매에는 거래세가 없다
+    "sell_tax_rate": "0.0018",
     "fee_rounding": "down",
     "slippage_bps": "5",
     "participation_rate": "0.5",
@@ -26,11 +26,7 @@ BASE_SETTINGS: dict[str, Any] = {
     "risk_max_position_value": "3000000",
     "risk_daily_loss_limit": "300000",
     "strategy_order_value": "1000000",
-    "risk_max_symbol_weight": "0.5",
-    "risk_max_total_weight": "1",
-    # 엔진 통합 테스트는 1분봉 전략으로 주문 흐름을 본다 (주간 전략은 tests/test_weekly*.py)
-    "strategies": "ma_cross",
-    "shadow_strategies": "",
+    "enforce_market_hours": False,
 }
 
 

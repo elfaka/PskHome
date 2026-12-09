@@ -195,6 +195,21 @@ describe("stocksim routes", () => {
     expect(Object.keys(byCode.body[0]).sort()).toEqual(["market", "name", "securityType", "symbol"]);
   }, 5_000);
 
+  it("GET /api/stocksim/universe lists every KOSPI·KOSDAQ stock with the common-share flag, cached for the day", async () => {
+    const res = await request(app).get("/api/stocksim/universe").expect(200);
+    expect(res.body.count).toBe(4);
+    expect(res.body.stocks).toContainEqual({
+      symbol: "005935",
+      name: "삼성전자우",
+      market: "KOSPI",
+      securityType: "STOCK",
+      isCommonShare: false,
+    });
+    expect(res.body.stocks.find((s: { symbol: string }) => s.symbol === "035720").market).toBe("KOSDAQ");
+    await request(app).get("/api/stocksim/universe").expect(200);
+    expect(toss.calls.filter((c) => c.method === "getAllStocks")).toHaveLength(2); // 코스피·코스닥 한 번씩
+  }, 5_000);
+
   it("buys, keeps the portfolio in the session, then sells", async () => {
     const agent = request.agent(app);
 

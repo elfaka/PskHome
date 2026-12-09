@@ -48,8 +48,10 @@ export default function StatusBar({
   const [dialog, setDialog] = useState<"halt" | "resume" | null>(null);
   const eng = engineTone(status);
   const quoteAge = status?.lastQuoteAt ? now - new Date(status.lastQuoteAt).getTime() : null;
-  // 24시간 시장 — 언제든 1분 넘게 시세가 없으면 경고
-  const quoteTone: DotTone = quoteAge == null ? "off" : quoteAge > 60_000 ? "warn" : "ok";
+  // 마감 동시호가(15:20~15:30)에는 체결이 없으므로 시세가 멈춰 있어도 경고하지 않는다
+  const phase = status?.marketPhase ?? (status?.marketOpen ? "continuous" : "closed");
+  const quoteTone: DotTone =
+    quoteAge == null ? "off" : phase !== "continuous" ? "off" : quoteAge > 60_000 ? "warn" : "ok";
   const dbTone: DotTone = status?.engine.dbOk == null ? "off" : status.engine.dbOk ? "ok" : "error";
   const live = status?.engine.mode === "live";
   const halted = status?.killswitch.halted ?? false;
@@ -86,9 +88,11 @@ export default function StatusBar({
             <dt>DB</dt>
             <dd className="text-fg">{status?.engine.dbOk == null ? "—" : status.engine.dbOk ? "정상" : "오류"}</dd>
           </div>
-          <div className="flex items-center gap-1.5" title="업비트 원화 마켓은 24시간 열려 있습니다. 거래일은 KST 09:00 에 바뀝니다">
-            <dt>거래일</dt>
-            <dd className="tabular-nums text-fg">{status?.tradeDate ?? "—"} · 24시간</dd>
+          <div className="flex items-center gap-1.5">
+            <dt>장</dt>
+            <dd className="text-fg">
+              {status == null ? "—" : phase === "continuous" ? "장중" : phase === "closing_auction" ? "마감 동시호가" : "장 외"}
+            </dd>
           </div>
           <div className="flex items-center gap-1.5">
             <dt>갱신</dt>
