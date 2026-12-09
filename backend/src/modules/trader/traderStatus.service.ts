@@ -228,12 +228,15 @@ export async function getEquity(accountName: string, currentEquity: string | nul
   const daily = rows.map((r) => ({ date: String(r.trade_date).slice(0, 10), equity: String(r.start_equity) })).reverse();
   const series = [...daily.map((p) => p.equity), ...(currentEquity != null ? [currentEquity] : [])];
   if (series.length === 0) return { points: [], mdd: null, current: null };
-  // 점마다 그때까지 최고점 대비 하락폭 (SQL DECIMAL, 창 함수)
+  // 점마다 그때까지 최고점 대비 하락폭 (SQL DECIMAL, 창 함수) + 그중 가장 깊은 값(MDD)을 한 번에 구한다.
+  // ROUND 는 단조 함수라 MIN(ROUND(x)) = ROUND(MIN(x)). MIN 은 NULL(최고점 ≤ 0)을 건너뛴다
   const union = series.map((_, i) => `SELECT ${i} AS i, CAST(? AS DECIMAL(24,4)) AS e`).join(" UNION ALL ");
   const dd = await traderQuery<Row>(
-    `SELECT i, CASE WHEN peak > 0 THEN ROUND((e - peak) / peak, 6) END AS dd FROM (
-       SELECT i, e, MAX(e) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS peak
-         FROM (${union}) s
+    `SELECT i, dd, MIN(dd) OVER () AS mdd FROM (
+       SELECT i, CASE WHEN peak > 0 THEN ROUND((e - peak) / peak, 6) END AS dd FROM (
+         SELECT i, e, MAX(e) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS peak
+           FROM (${union}) s
+       ) y
      ) x ORDER BY i`,
     series
   );
@@ -241,18 +244,13 @@ export async function getEquity(accountName: string, currentEquity: string | nul
   const points = daily.map((p, i) => ({ ...p, drawdown: ddAt(i) }));
   const current = currentEquity != null ? { equity: currentEquity, drawdown: ddAt(series.length - 1) } : null;
   if (series.length < 2) return { points, mdd: "0", current };
-  const [row] = await traderQuery<Row>(
-    `SELECT ROUND(MIN((e - peak) / peak), 6) AS mdd FROM (
-       SELECT e, MAX(e) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS peak
-         FROM (${union}) s
-     ) x WHERE peak > 0`,
-    series
-  );
-  return { points, mdd: str(row?.mdd), current };
+  return { points, mdd: str(dd[0]?.mdd), current };
 }
 
 const TODAY_UTC =
   "CONVERT_TZ(DATE(CONVERT_TZ(UTC_TIMESTAMP(), '+00:00', '+09:00')), '+09:00', '+00:00')";
+/** 전략 목록의 "최근 판단"을 찾는 기간 (일). 엔진은 ts 를 UTC 로 남긴다 */
+export const RECENT_DAYS = 14;
 
 export async function getStrategies(recentPerStrategy = 40): Promise<TraderStrategyRow[]> {
   const st = await states();
@@ -278,12 +276,16 @@ export async function getStrategies(recentPerStrategy = 40): Promise<TraderStrat
     list = counts.map((c) => ({ id: String(c.strategy_id), shadow: false }));
   }
   const ids = list.map((s) => s.id);
+  // 전략별 최근 판단 — 판단 기록 전체에 창 함수를 돌리지 않도록 최근 RECENT_DAYS 일(UTC)만 본다.
+  // 엔진은 판단을 분 단위로 남기므로 이 기간이면 전략마다 recentPerStrategy 개가 충분히 찬다 (엔진이 오래 멈췄으면 비어 있다)
   const recent = ids.length
     ? await traderQuery<Row>(
         `SELECT strategy_id, ts, symbol, action, risk_result FROM (
            SELECT strategy_id, ts, symbol, action, risk_result,
                   ROW_NUMBER() OVER (PARTITION BY strategy_id ORDER BY id DESC) AS rn
-             FROM strategy_decisions WHERE strategy_id IN (${ids.map(() => "?").join(",")})
+             FROM strategy_decisions
+            WHERE strategy_id IN (${ids.map(() => "?").join(",")})
+              AND ts >= UTC_TIMESTAMP() - INTERVAL ${RECENT_DAYS} DAY
          ) x WHERE rn <= ? ORDER BY strategy_id, ts`,
         [...ids, recentPerStrategy]
       )

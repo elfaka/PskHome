@@ -143,12 +143,11 @@ describe("trader status", () => {
           { trade_date: "2026-11-27", start_equity: "10100000.0000" },
           { trade_date: "2026-11-26", start_equity: "10000000.0000" },
         ];
-      if (sql.includes("MIN((e - peak) / peak)")) return [{ mdd: "-0.019802" }];
-      if (sql.includes("AS dd FROM"))
+      if (sql.includes("MIN(dd) OVER ()"))
         return [
-          { i: 0, dd: "0.000000" },
-          { i: 1, dd: "0.000000" },
-          { i: 2, dd: "-0.019802" },
+          { i: 0, dd: "0.000000", mdd: "-0.019802" },
+          { i: 1, dd: "0.000000", mdd: "-0.019802" },
+          { i: 2, dd: "-0.019802", mdd: "-0.019802" },
         ];
       return [];
     };
@@ -159,8 +158,10 @@ describe("trader status", () => {
     ]);
     expect(e.current).toEqual({ equity: "9900000.0000", drawdown: "-0.019802" });
     expect(e.mdd).toBe("-0.019802");
-    const q = db.queries.find((x) => x.sql.includes("MIN((e - peak)"));
-    expect(q?.params).toEqual(["10000000.0000", "10100000.0000", "9900000.0000"]);
+    // 하락폭과 MDD 를 같은 창 함수 쿼리 하나로 구한다
+    const windowQueries = db.queries.filter((x) => x.sql.includes("OVER ("));
+    expect(windowQueries).toHaveLength(1);
+    expect(windowQueries[0]?.params).toEqual(["10000000.0000", "10100000.0000", "9900000.0000"]);
   });
 
   it("merges fills, failed orders and events newest first with levels", async () => {
@@ -225,6 +226,45 @@ describe("trader status", () => {
     expect(svc.plain("74062.5000")).toBe("74062.5");
     expect(svc.plain("100")).toBe("100");
     expect(svc.plain("1000.0000")).toBe("1000");
+  });
+
+  it("lists strategies with today's counts and recent decisions from a bounded time window", async () => {
+    db.answer = (sql) => {
+      if (sql.includes("FROM engine_state"))
+        return stateRows({
+          settings_effective: { effective: {}, info: { strategies: [{ id: "intraday_score", shadow: true }, { id: "ma_cross", shadow: false }] } },
+          strategy_switches: { values: { ma_cross: false } },
+        });
+      if (sql.includes("GROUP BY strategy_id"))
+        return [{ strategy_id: "intraday_score", decisions: 12, signals: "2", orders: "0", rejected: "1", last_ts: "2026-11-27 00:59:00.000000" }];
+      if (sql.includes("GROUP BY o.strategy_id")) return [{ strategy_id: "ma_cross", n: 3 }];
+      if (sql.includes("ROW_NUMBER()"))
+        return [{ strategy_id: "intraday_score", ts: "2026-11-27 00:58:00.000000", symbol: "005930", action: "WAIT", risk_result: null }];
+      return [];
+    };
+    const list = await svc.getStrategies();
+    expect(list).toEqual([
+      {
+        id: "intraday_score",
+        shadow: true,
+        enabled: true,
+        today: { decisions: 12, signals: 2, orders: 0, rejected: 1, fills: 0 },
+        lastDecisionAt: "2026-11-27T00:59:00.000Z",
+        recent: [{ ts: "2026-11-27T00:58:00.000Z", symbol: "005930", action: "WAIT", riskResult: null }],
+      },
+      {
+        id: "ma_cross",
+        shadow: false,
+        enabled: false,
+        today: { decisions: 0, signals: 0, orders: 0, rejected: 0, fills: 3 },
+        lastDecisionAt: null,
+        recent: [],
+      },
+    ]);
+    // 최근 판단은 판단 기록 전체가 아니라 최근 기간만 본다 (전략 id·개수는 파라미터)
+    const recent = db.queries.find((q) => q.sql.includes("ROW_NUMBER()"))!;
+    expect(recent.sql).toContain(`ts >= UTC_TIMESTAMP() - INTERVAL ${svc.RECENT_DAYS} DAY`);
+    expect(recent.params).toEqual(["intraday_score", "ma_cross", 40]);
   });
 
   it("only reads", async () => {

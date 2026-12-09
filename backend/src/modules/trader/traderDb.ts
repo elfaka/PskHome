@@ -100,8 +100,9 @@ export function utcIso(value: string | null): string | null {
   return `${m[1]}T${m[2]}.${ms}Z`;
 }
 
-/** 테스트용 */
+/** 풀을 닫는다 (그레이스풀 셧다운 — index.ts). 만든 적이 없으면 아무것도 하지 않는다 */
 export async function closeTraderPool(): Promise<void> {
-  if (pool) await pool.end();
+  const p = pool;
   pool = null;
+  if (p) await p.end();
 }

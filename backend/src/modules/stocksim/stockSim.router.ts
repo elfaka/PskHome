@@ -3,7 +3,6 @@ import { z } from "zod";
 
 import { HttpError } from "../../lib/httpError.js";
 import { getAnalysis } from "./analysis.service.js";
-import { getInvestorHistory, getShortSellingHistory } from "./flowHistory.service.js";
 import { getIndexHistory, getStockHistory } from "./history.service.js";
 import { getIntradayFlows, getInvestorRankings, parseRankingInvestor } from "./investorFlow.service.js";
 import { getIndexChart, getMarketInvestors, getMarketOverview } from "./market.service.js";
@@ -40,18 +39,12 @@ function parseTimeframe(raw: unknown): Timeframe {
   throw HttpError.badRequest(`timeframe 은 ${TIMEFRAMES.join(", ")} 중 하나여야 합니다.`, "INVALID_PARAM");
 }
 
-// 종목 검색 (이름 또는 코드)
 // 코스피·코스닥 상장 종목 전체 (하루 캐시) — 자동매매 스윙 검증의 종목군 수집용
 stockSimRouter.get("/stocksim/universe", async (_req, res) => {
   res.json(await marketData.listStocks());
 });
 
-// 발행주식수·시장 구분 여러 종목 (symbols=005930,000660 최대 200개, 하루 캐시) — 자동매매 근사 시가총액 수집용
-stockSimRouter.get("/stocksim/shares", async (req, res) => {
-  const raw = typeof req.query.symbols === "string" ? req.query.symbols : "";
-  res.json(await marketData.getShares(raw.split(",")));
-});
-
+// 종목 검색 (이름 또는 코드)
 stockSimRouter.get("/stocksim/search", async (req, res) => {
   const q = typeof req.query.q === "string" ? req.query.q : "";
   res.json(await marketData.searchStocks(q));
@@ -87,15 +80,6 @@ stockSimRouter.get("/stocksim/stocks/:symbol/analysis", async (req, res) => {
 // 최근 60거래일 투자자별 순매수·공매도 비중 (최신순)
 stockSimRouter.get("/stocksim/stocks/:symbol/investors", async (req, res) => {
   res.json(await marketData.getInvestorFlows(req.params.symbol));
-});
-
-// 투자자 동향·공매도 일별 과거 기록 한 페이지 (자동매매 팩터 검증 수집용) — until=YYYY-MM-DD 까지 최대 100일, 오래된 것부터, nextUntil 로 이어 받는다
-stockSimRouter.get("/stocksim/stocks/:symbol/investors/history", async (req, res) => {
-  res.json(await getInvestorHistory(req.params.symbol, req.query.until));
-});
-
-stockSimRouter.get("/stocksim/stocks/:symbol/short-selling/history", async (req, res) => {
-  res.json(await getShortSellingHistory(req.params.symbol, req.query.until));
 });
 
 // 오늘 외국인·기관 순매수 흐름 (서버가 모은 장중 잠정치 스냅샷)

@@ -34,7 +34,7 @@ describe("trader routes", () => {
   });
 
   it("protected routes return 401 without trader login", async () => {
-    const res = await request(createApp()).get("/api/trader/ping");
+    const res = await request(createApp()).get("/api/trader/chart");
     expect(res.status).toBe(401);
     expect(res.body.error.code).toBe("UNAUTHORIZED");
   });
@@ -75,10 +75,11 @@ describe("trader routes", () => {
       totpEnabled: false,
       stepUpUntil: null,
     });
-    expect((await agent.get("/api/trader/ping")).status).toBe(200);
+    // 보호된 경로가 로그인을 통과한다 — chart 는 DB 를 부르기 전에 파라미터를 검사하므로 400 (로그인 전에는 401)
+    expect((await agent.get("/api/trader/chart")).status).toBe(400);
 
     expect((await agent.post("/api/trader/auth/logout")).status).toBe(200);
-    expect((await agent.get("/api/trader/ping")).status).toBe(401);
+    expect((await agent.get("/api/trader/chart")).status).toBe(401);
     expect((await agent.get("/api/trader/auth/me")).body).toEqual({ authenticated: false, totpRequired: false });
   });
 

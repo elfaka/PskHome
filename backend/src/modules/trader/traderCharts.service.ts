@@ -91,28 +91,33 @@ const HAS_INDICATORS = "JSON_TYPE(JSON_EXTRACT(inputs, '$.indicators')) = 'OBJEC
  * 장이 끝난 뒤·주말에도 마지막 거래일을 보여준다.
  */
 export async function getChart(accountName: string, symbol: string, interval: ChartInterval): Promise<TraderChart> {
-  const symbols = await symbolList();
-  const latestInd = await traderQuery<Row>(
-    `SELECT x.*,
-            CASE WHEN i_close IS NOT NULL AND i_vwap IS NOT NULL AND CAST(i_vwap AS DECIMAL(24,6)) <> 0
-                 THEN ROUND((CAST(i_close AS DECIMAL(24,6)) - CAST(i_vwap AS DECIMAL(24,6))) / CAST(i_vwap AS DECIMAL(24,6)), 6)
-            END AS i_vwap_gap
-       FROM (
-         SELECT bar_ts,
-                ${jsonVal("$.indicators.close")} AS i_close, ${jsonVal("$.indicators.vwap")} AS i_vwap,
-                ${jsonVal("$.indicators.sma20")} AS i_sma20, ${jsonVal("$.indicators.rsi14")} AS i_rsi14,
-                ${jsonVal("$.indicators.macd_hist")} AS i_macd_hist, ${jsonVal("$.indicators.atr14")} AS i_atr14,
-                ${jsonVal("$.indicators.volume_ratio")} AS i_volume_ratio
-           FROM strategy_decisions WHERE symbol = ? AND ${HAS_INDICATORS}
-          ORDER BY id DESC LIMIT 1
-       ) x`,
-    [symbol]
-  );
-  const [day] = await traderQuery<Row>(
-    `SELECT ${KST_DAY_START("MAX(start_ts)")} AS d0, DATE(CONVERT_TZ(MAX(start_ts), '+00:00', '+09:00')) AS kst
-       FROM bars WHERE symbol = ? AND interval_s = ?`,
-    [symbol, interval]
-  );
+  // 서로 의존하지 않는 조회는 한 번에 보낸다 (풀 3개 — 넘치는 것은 풀에서 기다린다).
+  // 보유·손절/목표가(positionOf)는 거래일과 상관없으므로 여기서 같이 받는다
+  const [symbols, latestInd, [day], position] = await Promise.all([
+    symbolList(),
+    traderQuery<Row>(
+      `SELECT x.*,
+              CASE WHEN i_close IS NOT NULL AND i_vwap IS NOT NULL AND CAST(i_vwap AS DECIMAL(24,6)) <> 0
+                   THEN ROUND((CAST(i_close AS DECIMAL(24,6)) - CAST(i_vwap AS DECIMAL(24,6))) / CAST(i_vwap AS DECIMAL(24,6)), 6)
+              END AS i_vwap_gap
+         FROM (
+           SELECT bar_ts,
+                  ${jsonVal("$.indicators.close")} AS i_close, ${jsonVal("$.indicators.vwap")} AS i_vwap,
+                  ${jsonVal("$.indicators.sma20")} AS i_sma20, ${jsonVal("$.indicators.rsi14")} AS i_rsi14,
+                  ${jsonVal("$.indicators.macd_hist")} AS i_macd_hist, ${jsonVal("$.indicators.atr14")} AS i_atr14,
+                  ${jsonVal("$.indicators.volume_ratio")} AS i_volume_ratio
+             FROM strategy_decisions WHERE symbol = ? AND ${HAS_INDICATORS}
+            ORDER BY id DESC LIMIT 1
+         ) x`,
+      [symbol]
+    ),
+    traderQuery<Row>(
+      `SELECT ${KST_DAY_START("MAX(start_ts)")} AS d0, DATE(CONVERT_TZ(MAX(start_ts), '+00:00', '+09:00')) AS kst
+         FROM bars WHERE symbol = ? AND interval_s = ?`,
+      [symbol, interval]
+    ),
+    positionOf(accountName, symbol),
+  ]);
   const d0 = str(day?.d0);
   const empty: TraderChart = {
     symbol,
@@ -123,44 +128,48 @@ export async function getChart(accountName: string, symbol: string, interval: Ch
     lines: [],
     fills: [],
     signals: [],
-    position: null,
+    position,
     indicators: indicatorsOf(latestInd[0]),
   };
-  if (!d0) return { ...empty, position: await positionOf(accountName, symbol) };
+  if (!d0) return empty;
   const range = (col: string) => `${col} >= ? AND ${col} < DATE_ADD(?, INTERVAL 1 DAY)`;
 
-  const bars = await traderQuery<Row>(
-    `SELECT start_ts, open, high, low, close, volume FROM bars
-      WHERE symbol = ? AND interval_s = ? AND ${range("start_ts")} ORDER BY start_ts LIMIT 1500`,
-    [symbol, interval, d0, d0]
-  );
-  // 1분봉 판단의 지표를 봉 구간의 마지막 값으로
-  const lines = await traderQuery<Row>(
-    `SELECT t, vwap, sma20 FROM (
-       SELECT ${bucket("bar_ts")} AS t,
-              ${jsonVal("$.indicators.vwap")} AS vwap, ${jsonVal("$.indicators.sma20")} AS sma20,
-              ROW_NUMBER() OVER (PARTITION BY TIMESTAMPDIFF(SECOND, '2000-01-01', bar_ts) DIV ? ORDER BY bar_ts DESC, id DESC) AS rn
+  // 그 거래일의 봉·선·체결·신호 — 모두 d0 만 있으면 서로 독립이다
+  const [bars, lines, fills, signals] = await Promise.all([
+    traderQuery<Row>(
+      `SELECT start_ts, open, high, low, close, volume FROM bars
+        WHERE symbol = ? AND interval_s = ? AND ${range("start_ts")} ORDER BY start_ts LIMIT 1500`,
+      [symbol, interval, d0, d0]
+    ),
+    // 1분봉 판단의 지표를 봉 구간의 마지막 값으로
+    traderQuery<Row>(
+      `SELECT t, vwap, sma20 FROM (
+         SELECT ${bucket("bar_ts")} AS t,
+                ${jsonVal("$.indicators.vwap")} AS vwap, ${jsonVal("$.indicators.sma20")} AS sma20,
+                ROW_NUMBER() OVER (PARTITION BY TIMESTAMPDIFF(SECOND, '2000-01-01', bar_ts) DIV ? ORDER BY bar_ts DESC, id DESC) AS rn
+           FROM strategy_decisions
+          WHERE symbol = ? AND ${range("bar_ts")} AND ${HAS_INDICATORS}
+       ) x WHERE rn = 1 ORDER BY t`,
+      [interval, interval, interval, symbol, d0, d0]
+    ),
+    accountId(accountName).then((acc) =>
+      acc
+        ? traderQuery<Row>(
+            `SELECT ${bucket("f.ts")} AS t, f.ts, f.side, f.qty, f.price, o.strategy_id
+               FROM fills f JOIN orders o ON o.id = f.order_id
+              WHERE o.account_id = ? AND f.symbol = ? AND ${range("f.ts")} ORDER BY f.ts, f.id LIMIT 500`,
+            [interval, interval, acc, symbol, d0, d0]
+          )
+        : []
+    ),
+    traderQuery<Row>(
+      `SELECT ${bucket("bar_ts")} AS t, ts, strategy_id, action, shadow, risk_result
          FROM strategy_decisions
-        WHERE symbol = ? AND ${range("bar_ts")} AND ${HAS_INDICATORS}
-     ) x WHERE rn = 1 ORDER BY t`,
-    [interval, interval, interval, symbol, d0, d0]
-  );
-  const acc = await accountId(accountName);
-  const fills = acc
-    ? await traderQuery<Row>(
-        `SELECT ${bucket("f.ts")} AS t, f.ts, f.side, f.qty, f.price, o.strategy_id
-           FROM fills f JOIN orders o ON o.id = f.order_id
-          WHERE o.account_id = ? AND f.symbol = ? AND ${range("f.ts")} ORDER BY f.ts, f.id LIMIT 500`,
-        [interval, interval, acc, symbol, d0, d0]
-      )
-    : [];
-  const signals = await traderQuery<Row>(
-    `SELECT ${bucket("bar_ts")} AS t, ts, strategy_id, action, shadow, risk_result
-       FROM strategy_decisions
-      WHERE symbol = ? AND action IN ('BUY','SELL','EXIT') AND ${range("bar_ts")}
-      ORDER BY bar_ts, id LIMIT 500`,
-    [interval, interval, symbol, d0, d0]
-  );
+        WHERE symbol = ? AND action IN ('BUY','SELL','EXIT') AND ${range("bar_ts")}
+        ORDER BY bar_ts, id LIMIT 500`,
+      [interval, interval, symbol, d0, d0]
+    ),
+  ]);
 
   return {
     ...empty,
@@ -190,7 +199,6 @@ export async function getChart(accountName: string, symbol: string, interval: Ch
       shadow: Boolean(Number(s.shadow ?? 0)),
       riskResult: str(s.risk_result),
     })),
-    position: await positionOf(accountName, symbol),
   };
 }
 
@@ -292,67 +300,67 @@ function tripStats(r: Row | undefined): TraderTripStats {
  * 손익 = 매도대금 − 매수대금 − 수수료 − 세금 (모두 SQL DECIMAL).
  */
 export async function getStats(accountName: string): Promise<TraderStats> {
-  const acc = await accountId(accountName);
-  const [today] = acc
-    ? await traderQuery<Row>(
-        `SELECT COUNT(*) AS n, COALESCE(SUM(f.side = 'BUY'), 0) AS buys, COALESCE(SUM(f.side = 'SELL'), 0) AS sells,
-                COALESCE(SUM(f.commission), 0) AS commission, COALESCE(SUM(f.tax), 0) AS tax,
-                COALESCE(SUM(f.slippage), 0) AS slippage, COALESCE(SUM(f.commission + f.tax), 0) AS costs
-           FROM fills f JOIN orders o ON o.id = f.order_id
-          WHERE o.account_id = ? AND f.ts >= ${TODAY_UTC}`,
-        [acc]
-      )
-    : [];
-  const [rr] = await traderQuery<Row>(
-    `SELECT ROUND(AVG(risk_reward), 4) AS avg_rr FROM strategy_decisions
-      WHERE ts >= ${TODAY_UTC} AND action = 'BUY' AND risk_result = 'APPROVED' AND risk_reward IS NOT NULL`
-  );
+  // 계좌와 상관없는 조회(계획 손익비·거부 사유)는 계좌 조회와 같이 보낸다 (한 번에 3개 이하 — 풀 크기)
+  const [acc, [rr], rejections] = await Promise.all([
+    accountId(accountName),
+    traderQuery<Row>(
+      `SELECT ROUND(AVG(risk_reward), 4) AS avg_rr FROM strategy_decisions
+        WHERE ts >= ${TODAY_UTC} AND action = 'BUY' AND risk_result = 'APPROVED' AND risk_reward IS NOT NULL`
+    ),
+    traderQuery<Row>(
+      `SELECT SUBSTRING_INDEX(risk_reason, ':', 1) AS code, COUNT(*) AS n, MAX(risk_reason) AS sample
+         FROM strategy_decisions
+        WHERE ts >= ${TODAY_UTC} AND risk_result = 'REJECTED'
+        GROUP BY code ORDER BY n DESC, code LIMIT 20`
+    ),
+  ]);
 
-  const trips = acc
-    ? await traderQuery<Row>(
-        `WITH f AS (
-           SELECT f.id, f.ts, f.symbol, f.side,
-                  CASE WHEN f.side = 'BUY' THEN f.qty ELSE -f.qty END AS sq,
-                  CASE WHEN f.side = 'SELL' THEN f.qty * f.price ELSE -(f.qty * f.price) END - f.commission - f.tax AS cash
-             FROM fills f JOIN orders o ON o.id = f.order_id WHERE o.account_id = ?
-         ), r AS (
-           SELECT f.*, SUM(sq) OVER (PARTITION BY symbol ORDER BY ts, id) AS pos FROM f
-         ), g AS (
-           SELECT r.*, COALESCE(SUM(pos = 0) OVER (PARTITION BY symbol ORDER BY ts, id
-                                                    ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS trip
-             FROM r
-         ), t AS (
-           SELECT symbol, trip, MAX(ts) AS end_ts, SUM(cash) AS net, SUM(pos = 0) AS closed FROM g GROUP BY symbol, trip
-         )
-         SELECT scope, COUNT(*) AS n, SUM(net > 0) AS wins,
-                ROUND(SUM(net > 0) / COUNT(*), 6) AS win_rate,
-                ROUND(SUM(net), 4) AS net, ROUND(AVG(net), 4) AS avg_net
-           FROM (
-             SELECT 'all' AS scope, net FROM t WHERE closed > 0
-             UNION ALL
-             SELECT 'today' AS scope, net FROM t WHERE closed > 0 AND end_ts >= ${TODAY_UTC}
-           ) x GROUP BY scope`,
-        [acc]
-      )
-    : [];
-
-  const [pnl] = acc
-    ? await traderQuery<Row>(
-        `SELECT SUM(p.realized_pnl) AS realized,
-                ROUND(SUM(CASE WHEN p.qty <> 0 THEN (q.price - p.avg_price) * p.qty ELSE 0 END), 4) AS unrealized
-           FROM positions p
-           LEFT JOIN quotes q ON q.id = (SELECT id FROM quotes WHERE symbol = p.symbol ORDER BY ts DESC, id DESC LIMIT 1)
-          WHERE p.account_id = ?`,
-        [acc]
-      )
-    : [];
-
-  const rejections = await traderQuery<Row>(
-    `SELECT SUBSTRING_INDEX(risk_reason, ':', 1) AS code, COUNT(*) AS n, MAX(risk_reason) AS sample
-       FROM strategy_decisions
-      WHERE ts >= ${TODAY_UTC} AND risk_result = 'REJECTED'
-      GROUP BY code ORDER BY n DESC, code LIMIT 20`
-  );
+  // 계좌별 조회 3개 (오늘 체결·비용, 청산된 거래, 실현/평가 손익) — 서로 독립이다
+  const [[today], trips, [pnl]] = acc
+    ? await Promise.all([
+        traderQuery<Row>(
+          `SELECT COUNT(*) AS n, COALESCE(SUM(f.side = 'BUY'), 0) AS buys, COALESCE(SUM(f.side = 'SELL'), 0) AS sells,
+                  COALESCE(SUM(f.commission), 0) AS commission, COALESCE(SUM(f.tax), 0) AS tax,
+                  COALESCE(SUM(f.slippage), 0) AS slippage, COALESCE(SUM(f.commission + f.tax), 0) AS costs
+             FROM fills f JOIN orders o ON o.id = f.order_id
+            WHERE o.account_id = ? AND f.ts >= ${TODAY_UTC}`,
+          [acc]
+        ),
+        traderQuery<Row>(
+          `WITH f AS (
+             SELECT f.id, f.ts, f.symbol, f.side,
+                    CASE WHEN f.side = 'BUY' THEN f.qty ELSE -f.qty END AS sq,
+                    CASE WHEN f.side = 'SELL' THEN f.qty * f.price ELSE -(f.qty * f.price) END - f.commission - f.tax AS cash
+               FROM fills f JOIN orders o ON o.id = f.order_id WHERE o.account_id = ?
+           ), r AS (
+             SELECT f.*, SUM(sq) OVER (PARTITION BY symbol ORDER BY ts, id) AS pos FROM f
+           ), g AS (
+             SELECT r.*, COALESCE(SUM(pos = 0) OVER (PARTITION BY symbol ORDER BY ts, id
+                                                      ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS trip
+               FROM r
+           ), t AS (
+             SELECT symbol, trip, MAX(ts) AS end_ts, SUM(cash) AS net, SUM(pos = 0) AS closed FROM g GROUP BY symbol, trip
+           )
+           SELECT scope, COUNT(*) AS n, SUM(net > 0) AS wins,
+                  ROUND(SUM(net > 0) / COUNT(*), 6) AS win_rate,
+                  ROUND(SUM(net), 4) AS net, ROUND(AVG(net), 4) AS avg_net
+             FROM (
+               SELECT 'all' AS scope, net FROM t WHERE closed > 0
+               UNION ALL
+               SELECT 'today' AS scope, net FROM t WHERE closed > 0 AND end_ts >= ${TODAY_UTC}
+             ) x GROUP BY scope`,
+          [acc]
+        ),
+        traderQuery<Row>(
+          `SELECT SUM(p.realized_pnl) AS realized,
+                  ROUND(SUM(CASE WHEN p.qty <> 0 THEN (q.price - p.avg_price) * p.qty ELSE 0 END), 4) AS unrealized
+             FROM positions p
+             LEFT JOIN quotes q ON q.id = (SELECT id FROM quotes WHERE symbol = p.symbol ORDER BY ts DESC, id DESC LIMIT 1)
+            WHERE p.account_id = ?`,
+          [acc]
+        ),
+      ])
+    : [[], [], []];
 
   return {
     today: {

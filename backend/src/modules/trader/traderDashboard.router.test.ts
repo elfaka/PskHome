@@ -37,16 +37,12 @@ vi.mock("./traderDashboard.service.js", () => ({
     return [];
   },
   getPerformance: async () => [],
-  listRiskEvents: async (limit: number) => {
-    calls.list.push(["risk", limit]);
-    return [];
-  },
 }));
 
 await accountReady;
 const { createApp } = await import("../../app.js");
 
-const ROUTES = ["/summary", "/orders", "/fills", "/decisions", "/performance", "/risk-events"];
+const ROUTES = ["/summary", "/orders", "/fills", "/decisions", "/performance"];
 
 async function loggedIn() {
   const agent = request.agent(createApp());
@@ -79,13 +75,18 @@ describe("trader dashboard routes", () => {
     await agent.get("/api/trader/orders?limit=9999");
     await agent.get("/api/trader/decisions?limit=abc&strategy=intraday_score&signals=1");
     await agent.get("/api/trader/decisions?strategy=DROP%20TABLE");
-    await agent.get("/api/trader/risk-events");
     expect(calls.list).toEqual([
       ["orders", "paper-default", 200],
       ["decisions", 50, { strategy: "intraday_score", signalsOnly: true }],
       ["decisions", 50, { strategy: undefined, signalsOnly: false }],
-      ["risk", 30],
     ]);
+  });
+
+  it("no longer serves the removed endpoints", async () => {
+    const agent = await loggedIn();
+    for (const path of ["/risk-events", "/ping"]) {
+      expect((await agent.get(`/api/trader${path}`)).status).toBe(404);
+    }
   });
 
   it("does not expose any write route", async () => {

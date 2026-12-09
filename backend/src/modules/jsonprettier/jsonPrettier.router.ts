@@ -68,8 +68,3 @@ jsonPrettierRouter.post("/json/format", (req, res) => {
     throw e;
   }
 });
-
-// 간단 헬스체크
-jsonPrettierRouter.get("/json/health", (_req, res) => {
-  res.json({ ok: true });
-});

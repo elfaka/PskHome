@@ -82,14 +82,3 @@ describe("POST /api/json/format", () => {
     expect(res.body.error.line).toBe(1);
   });
 });
-
-describe("GET /api/json/health", () => {
-  const app = createApp();
-
-  it("returns 200 with ok:true", async () => {
-    const res = await request(app).get("/api/json/health");
-
-    expect(res.status).toBe(200);
-    expect(res.body.ok).toBe(true);
-  });
-});

@@ -30,11 +30,11 @@ describe("trader dashboard service", () => {
   it("only reads (every statement is a SELECT)", async () => {
     db.answer = (sql) => (sql.includes("FROM accounts") ? [{ id: 1, name: "paper-default", broker: "paper" }] : []);
     await svc.getSummary("paper-default");
+    await svc.getCurrentEquity("paper-default");
     await svc.listOrders("paper-default", 10);
     await svc.listFills("paper-default", 10);
     await svc.listDecisions(10, { strategy: "ma_cross", signalsOnly: true });
     await svc.getPerformance();
-    await svc.listRiskEvents(10);
     for (const q of db.queries) expect(q.sql.trimStart().toUpperCase().startsWith("SELECT")).toBe(true);
   });
 
@@ -57,6 +57,31 @@ describe("trader dashboard service", () => {
     expect(s.lastQuoteAt).toBe("2026-11-26T06:19:50.000Z");
     // 계좌 id 는 사용자 입력이 아니라 조회 결과로만 쓴다
     expect(db.queries.find((q) => q.sql.includes("cash_ledger"))?.params).toEqual([7, 7, 7, 7]);
+  });
+
+  it("reads only the current equity for the equity chart, with the same SQL as the summary", async () => {
+    db.answer = (sql) => {
+      if (sql.includes("FROM accounts")) return [{ id: 7, name: "paper-default", broker: "paper" }];
+      if (sql.includes("cash_ledger")) return [{ equity: "10105926.0000" }];
+      return [];
+    };
+    expect(await svc.getCurrentEquity("paper-default")).toBe("10105926.0000");
+    const sqls = db.queries.map((q) => q.sql);
+    expect(sqls).toHaveLength(2);
+    expect(sqls.some((s) => /engine_state|FROM orders|daily_equity|MAX\(ts\)/.test(s))).toBe(false);
+    expect(db.queries[1].params).toEqual([7, 7]);
+
+    // 요약의 총자산 계산식과 같은 식이다
+    db.queries = [];
+    await svc.getSummary("paper-default");
+    const summaryTotals = db.queries.find((q) => q.sql.includes("initial_cash"))!.sql;
+    expect(summaryTotals).toContain("CASE WHEN m.missing = 0 THEN c.cash + m.mv END AS equity");
+    expect(sqls[1]).toContain("CASE WHEN m.missing = 0 THEN c.cash + m.mv END AS equity");
+  });
+
+  it("returns null equity when the account does not exist yet", async () => {
+    expect(await svc.getCurrentEquity("missing")).toBeNull();
+    expect(db.queries).toHaveLength(1);
   });
 
   it("returns an empty summary when the account does not exist yet", async () => {

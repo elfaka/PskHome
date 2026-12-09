@@ -116,15 +116,6 @@ export interface TraderPerformanceRow {
   pending: number;
 }
 
-export interface TraderRiskEvent {
-  id: number;
-  ts: string | null;
-  kind: string;
-  symbol: string | null;
-  clientOrderId: string | null;
-  detail: unknown;
-}
-
 // ── 상태·전략·활동 (상단 상태 바, 전략 목록, 활동 로그) ────────────────────────
 
 export type EngineRunState = "running" | "stale" | "unknown";

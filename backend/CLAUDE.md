@@ -35,9 +35,14 @@ src/
 ├── lib/
 │   ├── httpError.ts            # 상태코드를 가진 예외
 │   ├── page.ts                 # Spring Data Page 형태 헬퍼
-│   └── prisma.ts               # Prisma client (지연 초기화)
-├── testing/fakePrisma.ts       # 테스트용 인메모리 psPost 저장소
-├── types/express.d.ts          # req.user 타입 확장
+│   ├── prisma.ts               # Prisma client (지연 초기화)
+│   └── ttlCache.ts             # 만료 시간 메모리 캐시 + 같은 키 동시 요청 합치기 (만료 항목은 조회·저장 때 지운다)
+├── testing/
+│   ├── fakePrisma.ts           # 테스트용 인메모리 psPost 저장소
+│   └── fakeTossClient.ts       # 테스트용 가짜 토스 클라이언트 (호출 기록)
+├── types/
+│   ├── express.d.ts            # req.user 타입 확장
+│   └── session.d.ts            # express-session 세션 값 타입 (stocksim 포트폴리오, trader 로그인 등)
 └── modules/
     ├── ping/                   # GET /api/ping
     ├── jsonprettier/           # /api/json/**       (공개)
@@ -125,6 +130,8 @@ Google Cloud Console 의 "승인된 리디렉션 URI" 와 묶여 있어서 마�
 | `TRADER_ADMIN_USERNAME` / `TRADER_ADMIN_PASSWORD_HASH` | (없음) | `/trader` 본인 계정. 없으면 로그인 항상 실패. 해시는 `npm run trader:hash-password` |
 | `TRADER_TOTP_SECRET` | (없음) | 2단계 인증 비밀키(base32). 있으면 로그인·재개·전략 켜기·설정 변경에 6자리 코드. 만들기 `npm run trader:totp-setup` |
 | `TRADER_SESSION_IDLE_MINUTES` / `TRADER_SESSION_MAX_HOURS` | `30` / `12` | trader 로그인 유휴·절대 만료 |
+| `TRADER_DATABASE_URL` | (없음) | 엔진 DB(`trader_web` 계정) `mysql://trader_web:pass@host:3306/trader`. 없으면 `/api/trader` 대시보드·조작 API 만 503 `TRADER_DB_NOT_CONFIGURED` |
+| `TRADER_ACCOUNT_NAME` | `paper-default` | 대시보드가 보는 엔진 계좌 이름 (`accounts.name`) |
 
 **시크릿은 전부 optional 이다.** 하나가 없다고 프로세스 부팅을 막지 않고,
 해당 시크릿을 쓰는 엔드포인트만 런타임에 실패한다.
@@ -147,9 +154,7 @@ Google Cloud Console 의 "승인된 리디렉션 URI" 와 묶여 있어서 마�
 | `investorFlow.service.ts` | 투자자 동향 확장 — 장중 외국인·기관 수급 스냅샷(서버가 모음), 투자자별 순매수·순매도 상위 종목 |
 | `market.service.ts` | 코스피·코스닥 지수(토스 시장 지표 API), 시장 투자자별 매매대금, 자체 계산 공포·탐욕 지수 |
 | `stockSim.service.ts` | 가상 매매 규칙 (시장가, 체결가=서버가 조회한 현재가) |
-| `history.service.ts` | 1분봉·일봉(`interval=1m|1d`, 기본 1m) 과거 기록 한 페이지(`before`, 최대 200개, 값은 문자열) — 자동매매 학습·스윙 검증 데이터 수집용. 종목은 `historyThrottle`, 지수는 `marketThrottle`, 과거 페이지 1시간 캐시 |
-| `marketData.service.ts` `getShares` | `GET /api/stocksim/shares?symbols=` 발행주식수·시장 구분 최대 200종목(토스 종목 정보 한 번, 묶음별 하루 캐시) — 자동매매 3a 근사 시가총액 수집용 (`trader swing shares`) |
-| `flowHistory.service.ts` | 투자자 동향·공매도 일별 과거 기록 한 페이지(`/stocks/:symbol/investors/history`·`/short-selling/history`, `until=YYYY-MM-DD`, 최대 100일, 오래된 것부터, 값은 문자열) — 팩터 검증 수집용. 매매동향 한도를 화면·장중 수집과 나눠 쓰므로 `flowHistoryThrottle`(300ms). 최신 페이지만 60초 캐시, 과거 페이지는 남기지 않는다(`TtlCache` 는 만료 항목을 지우지 않는다) |
+| `history.service.ts` | 1분봉·일봉(`interval=1m|1d`, 기본 1m) 과거 기록 한 페이지(`before`, 최대 200개, 값은 문자열) — 자동매매 학습·스윙 검증 데이터 수집용. 종목은 `historyThrottle`, 지수는 `marketThrottle`, 과거 페이지 1시간 캐시(만료된 페이지는 `TtlCache` 가 저장 때 지운다) |
 
 - 추천은 교육용 신호다. 응답의 `disclaimer` 를 화면에 항상 보여준다.
 - 지표·점수 규칙을 바꾸면 `analysis.service.ts` 상단 표, 항목 설명·점수 기준표(`analysis.guide.ts`), `analysis.service.test.ts` 를 함께 고친다.
@@ -187,7 +192,8 @@ Google Cloud Console 의 "승인된 리디렉션 URI" 와 묶여 있어서 마�
 - trader 로그인은 `session.trader` 에만 있다. Google 로그인으로는 `/api/trader/**` 를 통과할 수 없다
 - 매매 엔진은 Python(`../trader/`)이다. 엔진은 이 백엔드의 **stocksim 공개 GET 엔드포인트로 실시세를 읽는다**
   (`/api/stocksim/trades/:symbol`, `/orderbook/:symbol`, `/stocks/:symbol/investors/intraday`, `/stocks/:symbol/overview`, `/market`,
-  `/rankings/investors`, `/chart/:symbol`, 학습 데이터 수집용 `/history/:symbol`·`/market/:symbol/history`, 스윙 검증 종목군 `/universe`, 3a 발행주식수 `/shares`).
+  `/rankings/investors`, `/chart/:symbol`, 학습 데이터 수집용 `/history/:symbol`·`/market/:symbol/history`, 스윙 검증 종목군 `/universe`).
+  목록은 엔진 `trader/src/trader/marketdata/stocksim_client.py` 의 `ALLOWED_PATHS` 와 같다.
   **이 응답 형태(필드 이름·시각의 오프셋 포함 ISO 형식)를 바꾸면 엔진이 깨진다** — `trader/src/trader/marketdata/` 와 그 테스트를 함께 고친다.
   엔진은 토스 키를 갖지 않으므로 토스 호출 한도는 이 백엔드의 캐시가 함께 지킨다. stocksim 주문 API 는 엔진이 쓰지 않는다.
 - **2단계 인증 (TOTP, `totp.ts`)**: RFC 6238 (SHA1·6자리·30초, ±1스텝, 같은 스텝 재사용 금지). 라이브러리 없이 node:crypto 로 구현.
@@ -207,8 +213,8 @@ Google Cloud Console 의 "승인된 리디렉션 URI" 와 묶여 있어서 마�
   같은 출처로 인정하는 값(`allowedOrigins`): 요청 Host·X-Forwarded-Host, `GOOGLE_CALLBACK_URL`(운영 공개 주소 `https://elfaka.kr`), `APP_LOGIN_SUCCESS_REDIRECT`.
   운영은 Cloudflare → traefik 을 거쳐 Host 가 그대로 오지 않을 수 있다 (요청 주소만 비교하면 운영에서 step-up·조작이 전부 403 이었다).
   막히면 `[trader] BAD_ORIGIN {...}` 로그에 Origin·Host·X-Forwarded-*·Content-Type 이 남는다.
-- **조회 API** (`traderStatus.service.ts`): `status`(상태 신호·킬스위치·스위치·설정·알림) · `equity`(일별 추이 + MDD, SQL 창 함수) ·
-  `strategies`(오늘 집계·최근 판단 40개) · `activity`(체결·주문 실패·위험 이벤트를 시간순으로).
+- **조회 API** (`traderStatus.service.ts`): `status`(상태 신호·킬스위치·스위치·설정·알림) · `equity`(일별 추이 + MDD, SQL 창 함수 한 번. 지금 총자산은 요약 전체가 아니라 `getCurrentEquity` 로만 구한다) ·
+  `strategies`(오늘 집계·최근 판단 40개 — 최근 `RECENT_DAYS`(14)일 안에서만 찾는다) · `activity`(체결·주문 실패·위험 이벤트를 시간순으로. 위험 이벤트는 여기로만 본다).
   활동 항목은 `category`·한글 `title`·`detail`·`code`(위험 관리 거부)·`strategyId`·`by`·`diff`(설정 키·전·후)·`groupKey`(연달아 같은 내용 묶기)를 준다 (`describeEvent`).
   새 위험 이벤트 종류를 엔진에 추가하면 `describeEvent` 에 한글 설명을 넣는다. `decisions` 는 점수 항목(`parts`)·이동평균(`ma`)·무효 조건(`invalidation`)도 준다.
   장 구간 `marketPhase`: 09:00~15:20 정규장 · 15:20~15:30 마감 동시호가(체결이 없다) · 그 밖. 시세 끊김 경고(`QUOTE_STALE`)는 정규장에서만 낸다.
@@ -220,9 +226,10 @@ Google Cloud Console 의 "승인된 리디렉션 URI" 와 묶여 있어서 마�
   `stats`(오늘 체결·비용, 청산된 거래(보유 0→0)의 승률·평균 손익, 실현/평가 손익, 계획 손익비, 오늘 위험 관리 거부 사유별 건수).
   symbol 은 영숫자 16자, interval 은 60·300 만 받는다(그 외 400). 봉 구간은 `TIMESTAMPDIFF` 로 나눈다 (`UNIX_TIMESTAMP` 는 세션 시간대를 탄다).
   기준선 `SCORE_THRESHOLDS` 는 엔진 `scoring/combine.py` 의 `CombinationRule` 기본값과 같아야 한다. `equity` 는 점마다 `drawdown` 과 `current` 를 준다.
-- **대시보드 API** (`/api/trader/summary|orders|fills|decisions|performance|risk-events`, 모두 trader 로그인 필요):
-  엔진 DB 를 `trader_web` 계정으로 조회한다 (`traderDb.ts`, mariadb 풀, `TRADER_DATABASE_URL`).
+- **대시보드 API** (`/api/trader/summary|orders|fills|decisions|performance`, 모두 trader 로그인 필요):
+  엔진 DB 를 `trader_web` 계정으로 조회한다 (`traderDb.ts`, mariadb 풀 3개, `TRADER_DATABASE_URL`). 풀은 그레이스풀 셧다운에서 닫는다 (`closeTraderPool`).
   - 조회 서비스(`traderDashboard`·`traderStatus`·`traderCharts`)는 SELECT(·WITH) 만 쓴다 (테스트가 검사한다). 쓰기는 `withTraderTx` 를 쓰는 `traderControl` 에만 둔다
+  - 한 요청 안에서 서로 의존하지 않는 조회는 `Promise.all` 로 한 번에 보낸다 (`getSummary`·`getChart`·`getStats`). 풀이 3개라 한 번에 3~4개를 넘기지 않는다 (넘치면 풀에서 기다린다)
   - 비율(누적 수익률·손실 한도 사용률·비중·MDD)도 SQL DECIMAL 로 나눈다 (`ratios()`)
   - 금액 계산(평가금액·손익)은 SQL DECIMAL 로 하고 **문자열**로 내려보낸다. JS number 로 바꾸지 않는다
   - DATETIME 은 엔진이 UTC 로 저장한다 → `utcIso()` 로 `...Z` 문자열

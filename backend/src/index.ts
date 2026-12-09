@@ -3,6 +3,7 @@ import { env } from "./config/env.js";
 import { disconnectPrisma } from "./lib/prisma.js";
 import { startIntradaySampler } from "./modules/stocksim/investorFlow.service.js";
 import { describeTraderAuthConfig } from "./modules/trader/traderAuth.service.js";
+import { closeTraderPool } from "./modules/trader/traderDb.js";
 
 const app = createApp();
 
@@ -25,14 +26,15 @@ startIntradaySampler();
 
 /**
  * 그레이스풀 셧다운.
- * 컨테이너 재배포 시 처리 중인 요청을 끊지 않고, DB 커넥션 풀을 정리한다.
+ * 컨테이너 재배포 시 처리 중인 요청을 끊지 않고, DB 커넥션 풀(Prisma·자동매매 엔진 DB)을 정리한다.
  */
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.on(signal, () => {
     console.log(`[psk-home-be] received ${signal}, shutting down...`);
 
     server.close(() => {
-      void disconnectPrisma().finally(() => process.exit(0));
+      // 하나가 실패해도 다른 풀은 정리하고 종료한다
+      void Promise.allSettled([disconnectPrisma(), closeTraderPool()]).finally(() => process.exit(0));
     });
   });
 }

@@ -4,7 +4,6 @@ import type {
   TraderFill,
   TraderOrder,
   TraderPerformanceRow,
-  TraderRiskEvent,
   TraderSummary,
 } from "./trader.types.js";
 
@@ -68,11 +67,42 @@ async function accountId(name: string): Promise<{ id: number; name: string; brok
   return r ? { id: Number(r.id), name: reqStr(r.name), broker: reqStr(r.broker), createdAt: utcIso(str(r.created_at)) } : null;
 }
 
+/** 현금 = 현금 원장 합계 (별칭 c, 파라미터: 계좌 id) */
+const CASH_FROM = "(SELECT COALESCE(SUM(amount), 0) AS cash FROM cash_ledger WHERE account_id = ?) c";
+/** 보유 평가금액 = 종목별 마지막 시세 × 수량, missing = 시세가 없는 종목 수 (별칭 m, 파라미터: 계좌 id) */
+const MARKET_VALUE_FROM = `(
+         SELECT COALESCE(SUM(p.qty * q.price), 0) AS mv,
+                COALESCE(SUM(CASE WHEN q.price IS NULL THEN 1 ELSE 0 END), 0) AS missing
+           FROM positions p
+           LEFT JOIN quotes q ON q.id = (SELECT id FROM quotes WHERE symbol = p.symbol ORDER BY ts DESC, id DESC LIMIT 1)
+          WHERE p.account_id = ? AND p.qty <> 0
+       ) m`;
+/** 총자산 — 시세가 빠진 보유 종목이 있으면 NULL */
+const EQUITY_EXPR = "CASE WHEN m.missing = 0 THEN c.cash + m.mv END";
+
+/**
+ * 지금 총자산만 (평가금액 추이 `/trader/equity` 용). getSummary 의 equity 와 같은 SQL 이다.
+ * 계좌가 아직 없으면 null.
+ */
+export async function getCurrentEquity(accountName: string): Promise<string | null> {
+  const acc = await accountId(accountName);
+  if (!acc) return null;
+  const [row] = await traderQuery<Row>(
+    `SELECT ${EQUITY_EXPR} AS equity FROM ${CASH_FROM} CROSS JOIN ${MARKET_VALUE_FROM}`,
+    [acc.id, acc.id]
+  );
+  return str(row?.equity);
+}
+
 export async function getSummary(accountName: string): Promise<TraderSummary> {
-  const [killRow] = await traderQuery<Row>("SELECT `value`, updated_at FROM engine_state WHERE `key` = 'killswitch'");
+  // 서로 의존하지 않는 조회는 한 번에 보낸다 (풀 3개 — 넘치는 것은 풀에서 기다린다)
+  const [[killRow], [lastQuote], [lastDecision], acc] = await Promise.all([
+    traderQuery<Row>("SELECT `value`, updated_at FROM engine_state WHERE `key` = 'killswitch'"),
+    traderQuery<Row>("SELECT MAX(ts) AS t FROM quotes"),
+    traderQuery<Row>("SELECT MAX(ts) AS t FROM strategy_decisions"),
+    accountId(accountName),
+  ]);
   const kill = (json(killRow?.value) ?? {}) as { halted?: boolean; reason?: string };
-  const [lastQuote] = await traderQuery<Row>("SELECT MAX(ts) AS t FROM quotes");
-  const [lastDecision] = await traderQuery<Row>("SELECT MAX(ts) AS t FROM strategy_decisions");
   const base = {
     killswitch: {
       halted: Boolean(kill.halted),
@@ -83,7 +113,6 @@ export async function getSummary(accountName: string): Promise<TraderSummary> {
     lastDecisionAt: utcIso(str(lastDecision?.t)),
   };
 
-  const acc = await accountId(accountName);
   if (!acc) {
     return {
       account: null, cash: null, marketValue: null, equity: null, dayStartEquity: null, dayPnl: null,
@@ -92,44 +121,40 @@ export async function getSummary(accountName: string): Promise<TraderSummary> {
     };
   }
 
-  // 종목별 마지막 시세로 평가 (시세가 없으면 평가금액 null)
-  const positions = await traderQuery<Row>(
-    `SELECT p.symbol, p.qty, p.avg_price, p.realized_pnl,
-            q.price AS last_price, q.ts AS last_ts,
-            p.qty * q.price AS market_value,
-            (q.price - p.avg_price) * p.qty AS unrealized
-       FROM positions p
-       LEFT JOIN quotes q ON q.id = (SELECT id FROM quotes WHERE symbol = p.symbol ORDER BY ts DESC, id DESC LIMIT 1)
-      WHERE p.account_id = ? AND p.qty <> 0
-      ORDER BY p.symbol`,
-    [acc.id]
-  );
-  const [totals] = await traderQuery<Row>(
-    `SELECT c.cash,
-            dep.initial AS initial_cash,
-            m.mv AS market_value,
-            CASE WHEN m.missing = 0 THEN c.cash + m.mv END AS equity,
-            d.start_equity,
-            CASE WHEN m.missing = 0 AND d.start_equity IS NOT NULL THEN c.cash + m.mv - d.start_equity END AS day_pnl
-       FROM (SELECT COALESCE(SUM(amount), 0) AS cash FROM cash_ledger WHERE account_id = ?) c
-       CROSS JOIN (SELECT COALESCE(SUM(amount), 0) AS initial FROM cash_ledger WHERE account_id = ? AND kind = 'DEPOSIT') dep
-       CROSS JOIN (
-         SELECT COALESCE(SUM(p.qty * q.price), 0) AS mv,
-                COALESCE(SUM(CASE WHEN q.price IS NULL THEN 1 ELSE 0 END), 0) AS missing
-           FROM positions p
-           LEFT JOIN quotes q ON q.id = (SELECT id FROM quotes WHERE symbol = p.symbol ORDER BY ts DESC, id DESC LIMIT 1)
-          WHERE p.account_id = ? AND p.qty <> 0
-       ) m
-       LEFT JOIN daily_equity d
-         ON d.account_id = ? AND d.trade_date = DATE(CONVERT_TZ(UTC_TIMESTAMP(), '+00:00', '+09:00'))`,
-    [acc.id, acc.id, acc.id, acc.id]
-  );
-  const [open] = await traderQuery<Row>(
-    "SELECT COUNT(*) AS n FROM orders WHERE account_id = ? AND status IN ('PENDING_NEW','NEW','PARTIALLY_FILLED','PENDING_CANCEL')",
-    [acc.id]
-  );
+  const [positions, [totals], [open], eff] = await Promise.all([
+    // 종목별 마지막 시세로 평가 (시세가 없으면 평가금액 null)
+    traderQuery<Row>(
+      `SELECT p.symbol, p.qty, p.avg_price, p.realized_pnl,
+              q.price AS last_price, q.ts AS last_ts,
+              p.qty * q.price AS market_value,
+              (q.price - p.avg_price) * p.qty AS unrealized
+         FROM positions p
+         LEFT JOIN quotes q ON q.id = (SELECT id FROM quotes WHERE symbol = p.symbol ORDER BY ts DESC, id DESC LIMIT 1)
+        WHERE p.account_id = ? AND p.qty <> 0
+        ORDER BY p.symbol`,
+      [acc.id]
+    ),
+    traderQuery<Row>(
+      `SELECT c.cash,
+              dep.initial AS initial_cash,
+              m.mv AS market_value,
+              ${EQUITY_EXPR} AS equity,
+              d.start_equity,
+              CASE WHEN m.missing = 0 AND d.start_equity IS NOT NULL THEN c.cash + m.mv - d.start_equity END AS day_pnl
+         FROM ${CASH_FROM}
+         CROSS JOIN (SELECT COALESCE(SUM(amount), 0) AS initial FROM cash_ledger WHERE account_id = ? AND kind = 'DEPOSIT') dep
+         CROSS JOIN ${MARKET_VALUE_FROM}
+         LEFT JOIN daily_equity d
+           ON d.account_id = ? AND d.trade_date = DATE(CONVERT_TZ(UTC_TIMESTAMP(), '+00:00', '+09:00'))`,
+      [acc.id, acc.id, acc.id, acc.id]
+    ),
+    traderQuery<Row>(
+      "SELECT COUNT(*) AS n FROM orders WHERE account_id = ? AND status IN ('PENDING_NEW','NEW','PARTIALLY_FILLED','PENDING_CANCEL')",
+      [acc.id]
+    ),
+    effectiveSettings(),
+  ]);
 
-  const eff = await effectiveSettings();
   const equityStr = str(totals?.equity);
   const initial = str(totals?.initial_cash);
   const dayPnl = str(totals?.day_pnl);
@@ -311,17 +336,5 @@ export async function getPerformance(): Promise<TraderPerformanceRow[]> {
     avgMfePct: str(r.avg_mfe),
     avgMaePct: str(r.avg_mae),
     pending: Number(r.pending ?? 0),
-  }));
-}
-
-export async function listRiskEvents(limit: number): Promise<TraderRiskEvent[]> {
-  const rows = await traderQuery<Row>("SELECT * FROM risk_events ORDER BY id DESC LIMIT ?", [limit]);
-  return rows.map((r) => ({
-    id: Number(r.id),
-    ts: utcIso(str(r.ts)),
-    kind: reqStr(r.kind),
-    symbol: str(r.symbol),
-    clientOrderId: str(r.client_order_id),
-    detail: json(r.detail),
   }));
 }

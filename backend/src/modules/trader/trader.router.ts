@@ -280,10 +280,6 @@ export function createTraderRouter(throttle = new LoginThrottle()): Router {
   // --- 여기부터 trader 로그인 필요 ---
   router.use("/trader", requireTraderAuth);
 
-  router.get("/trader/ping", (_req, res) => {
-    res.json({ ok: true });
-  });
-
   /** 2단계 인증: 맞으면 5분 동안 위험이 커지는 조작을 할 수 있다. */
   router.post("/trader/auth/step-up", requireSameOrigin, async (req, res) => {
     ensureNotLocked(req, res);
@@ -312,8 +308,8 @@ export function createTraderRouter(throttle = new LoginThrottle()): Router {
   });
 
   router.get("/trader/equity", async (_req, res) => {
-    const summary = await dashboard.getSummary(account());
-    res.json(await status.getEquity(account(), summary.equity));
+    // 요약 전체가 아니라 지금 총자산만 구한다
+    res.json(await status.getEquity(account(), await dashboard.getCurrentEquity(account())));
   });
 
   router.get("/trader/strategies", async (_req, res) => {
@@ -346,10 +342,6 @@ export function createTraderRouter(throttle = new LoginThrottle()): Router {
 
   router.get("/trader/performance", async (_req, res) => {
     res.json(await dashboard.getPerformance());
-  });
-
-  router.get("/trader/risk-events", async (req, res) => {
-    res.json(await dashboard.listRiskEvents(dashboard.clampLimit(req.query.limit, 30)));
   });
 
   // --- 그래프·지표 (조회만) ---

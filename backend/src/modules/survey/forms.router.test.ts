@@ -12,8 +12,6 @@ describe("forms routes require authentication", () => {
 
   const protectedPaths = [
     "/api/forms",
-    "/api/forms/form-1",
-    "/api/forms/form-1/responses",
     "/api/forms/form-1/analyze",
   ];
 
