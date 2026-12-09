@@ -26,7 +26,7 @@ import numpy as np
 import numpy.typing as npt
 
 from trader.clock import KST
-from trader.ml.labels import STOP, TAKE, TIMEOUT, LabelParams
+from trader.swing.costs import STOP, TAKE, TIMEOUT, LabelParams
 from trader.swing.daily import Daily, Indicators, clean, indicators, read_daily
 from trader.swing.exits import ExitRule, outcomes
 
@@ -679,7 +679,7 @@ def load_series(
     names = symbols or sorted(p.stem for p in stock_dir.glob("*.csv"))
     missing = [s for s in names if not (stock_dir / f"{s}.csv").exists()]
     if missing:
-        raise ValueError(f"일봉 파일이 없다: {', '.join(missing)} (trader ml collect --interval 1d)")
+        raise ValueError(f"일봉 파일이 없다: {', '.join(missing)} (trader collect --interval 1d)")
     idx_path = index_path or data_dir / "index" / "KOSPI.csv"
     if not idx_path.exists():
         raise ValueError(f"기준 지수 일봉이 없다: {idx_path}")

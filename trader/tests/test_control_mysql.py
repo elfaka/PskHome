@@ -281,3 +281,5 @@ async def test_engine_switches_symbols_and_warms_new_ones(mysql_url: str, db_eng
     eng.health.data_issues["000660"] = "봉 누락 3개"
     await eng.set_symbols(["005930"])
     assert eng.active == {"005930"} and "000660" not in eng.health.data_issues
+    # 빠진 종목(보유 없음)의 지표·만들던 봉은 지운다 — 날마다 바뀌어도 쌓이지 않게
+    assert "000660" not in eng.indicators and "000660" not in eng.quotes

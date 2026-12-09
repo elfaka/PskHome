@@ -131,6 +131,7 @@ class Engine:
         self.health = TradingHealth()
         self.killswitch = KillSwitch(store, cfg.killswitch_poll_s)
         self.quotes: dict[str, Quote] = {}
+        self._perf_bucket: datetime | None = None  # 신호 성과 만기 조회를 마지막으로 한 봉 구간
         self.bars = BarAggregator(cfg.bar_interval_s)
         self.extra_bars = [BarAggregator(i) for i in cfg.extra_bar_intervals]
         # 지금 시세·판단을 보는 종목 (자동 선정이면 바뀐다). 브로커 시세 구독이 이 set 을 그대로 참조한다
@@ -173,14 +174,6 @@ class Engine:
             "fills": 0,
             "exits": 0,
         }
-
-    @property
-    def strategy(self) -> Strategy:
-        """주문하는 전략 (없으면 첫 전략)."""
-        for s in self.strategies:
-            if not s.shadow:
-                return s.strategy
-        return self.strategies[0].strategy
 
     # ── 실행 ─────────────────────────────────────────────────────────────
 
@@ -332,6 +325,14 @@ class Engine:
         for sym in removed:
             self.health.data_issues.pop(sym, None)
             self._recovering.pop(sym, None)
+            if self.positions.get(sym, ZERO) > 0:
+                continue  # 보유 종목은 universe 가 남겨 두지만, 혹시 빠져도 시세·지표는 지우지 않는다
+            # 빠진 종목의 시세·지표·만들던 봉을 지운다 (자동 선정으로 날마다 종목이 바뀌어도 쌓이지 않게,
+            # 다시 들어오면 _warm_up_new 가 DB 봉으로 지표를 채운다)
+            self.quotes.pop(sym, None)
+            self.indicators.pop(sym, None)
+            for agg in (self.bars, *self.extra_bars):
+                agg.forget(sym)
         if self._on_symbols is not None:
             self._on_symbols(list(symbols))
         self.info["symbols"] = list(symbols)
@@ -669,8 +670,14 @@ class Engine:
     # ── 신호 성과 ────────────────────────────────────────────────────────
 
     def _evaluate_performance(self) -> None:
+        # 봉은 종목마다 완성되지만 만기 조회는 종목과 무관하다 — 봉 구간마다 한 번만 (종목 수만큼 같은 조회를 하지 않게)
+        now = self.clock.now()
+        bucket = bucket_start(now, self.cfg.bar_interval_s)
+        if bucket == self._perf_bucket:
+            return
+        self._perf_bucket = bucket
         # 만기 시각까지의 봉이 다 완성됐는지 보려면 한 봉 간격만큼 여유를 둔다
-        cutoff = self.clock.now() - timedelta(seconds=self.cfg.bar_interval_s)
+        cutoff = now - timedelta(seconds=self.cfg.bar_interval_s)
         try:
             for row in self.store.due_performance(cutoff):
                 bars = self.store.bars_between(

@@ -15,7 +15,7 @@ from dataclasses import dataclass
 import numpy as np
 import numpy.typing as npt
 
-from trader.ml.labels import STOP, TAKE, TIMEOUT
+from trader.swing.costs import STOP, TAKE, TIMEOUT
 from trader.swing.daily import Daily
 
 F = npt.NDArray[np.float64]

@@ -1,6 +1,6 @@
 """일봉 읽기·정리·지표 (스윙 검증용).
 
-- 입력: `trader ml collect --interval 1d` 가 만든 CSV (time,open,high,low,close,volume, 수정주가)
+- 입력: `trader collect --interval 1d` 가 만든 CSV (time,open,high,low,close,volume, 수정주가)
 - 정리: 거래량 0 인 날(거래정지)은 없는 날로 뺀다 — 사거나 팔 수 없고, 재개일 시가가 그사이 변동을 담는다.
   고가·저가는 전일 종가 기준 가격제한폭(2015-06-15 부터 ±30%, 그 전 ±15%) 안으로 자른다
   (예: 2026-02-06 005930 저가 111,600 은 하한가 아래 — 수집 데이터 오류로 보고 그대로 두면 손절이 잘못 걸린다)
@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import csv
 from dataclasses import dataclass, replace
+from datetime import date
 from pathlib import Path
 
 import numpy as np
@@ -162,3 +163,18 @@ def indicators(d: Daily) -> Indicators:
             vol_ratio=d.volume / _rolling_mean(d.volume, 20, lag=1),
             rsi=_rsi(c),
         )
+
+
+def _to_date(v: int) -> date:
+    return date(v // 10000, v // 100 % 100, v % 100)
+
+
+def _years(a: int, b: int) -> float:
+    """yyyymmdd 두 날짜 사이의 햇수 (최소 1일)."""
+    return max((_to_date(b) - _to_date(a)).days, 1) / 365.25
+
+
+def _mdd(values: F) -> float:
+    """최대 낙폭 (음수)."""
+    peak = np.maximum.accumulate(values)
+    return float((values / peak - 1).min())

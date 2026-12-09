@@ -11,7 +11,6 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from trader.ml.labels import LabelParams
 from trader.swing.backtest import Index
 from trader.swing.breadth import (
     Costs,
@@ -23,6 +22,7 @@ from trader.swing.breadth import (
     save,
     trade_net,
 )
+from trader.swing.costs import LabelParams
 from trader.swing.daily import Daily
 
 ETF = LabelParams(

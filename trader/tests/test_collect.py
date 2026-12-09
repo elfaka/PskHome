@@ -1,4 +1,4 @@
-"""학습·검증용 1분봉·일봉 수집 (`trader ml collect`) — 가짜 백엔드로, 네트워크·DB 없이."""
+"""학습·검증용 1분봉·일봉 수집 (`trader collect`) — 가짜 백엔드로, 네트워크·DB 없이."""
 
 from __future__ import annotations
 
@@ -11,8 +11,8 @@ import httpx
 import pytest
 
 from trader.clock import KST
+from trader.collect import collect, collect_symbol, file_for, load_rows
 from trader.marketdata.stocksim_client import StockSimClient, StockSimError
-from trader.ml.collect import collect, collect_symbol, file_for, load_rows
 
 END = datetime(2026, 11, 27, 15, 29, tzinfo=KST)
 
@@ -197,7 +197,7 @@ async def test_client_rejects_other_intervals() -> None:
 
 
 def test_common_stocks_keep_only_common_shares() -> None:
-    from trader.ml.collect import common_stocks
+    from trader.collect import common_stocks
 
     listed = [
         {"symbol": "005930", "name": "삼성전자", "securityType": "STOCK", "isCommonShare": True},

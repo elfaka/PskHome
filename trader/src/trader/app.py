@@ -226,15 +226,9 @@ def build_engine(
 
 def _held(store: SqlTradingStore, account_name: str) -> set[str]:
     """보유 중이거나 미체결 주문이 있는 종목 (자동 선정에서 빠져도 계속 본다). 계좌가 없으면 빈 집합."""
-    from sqlalchemy import select
-
-    from trader.storage import models as m
-
-    with store._engine.connect() as c:
-        acc = c.execute(select(m.accounts.c.id).where(m.accounts.c.name == account_name)).scalar()
+    acc = store.find_account(account_name)
     if acc is None:
         return set()
-    bal = store.load_balance(int(acc))
-    held = {sym for sym, p in bal.positions.items() if p.qty > 0}
-    held |= {o.symbol for o in store.list_open_orders(int(acc))}
+    held = {sym for sym, p in store.load_balance(acc).positions.items() if p.qty > 0}
+    held |= {o.symbol for o in store.list_open_orders(acc)}
     return held

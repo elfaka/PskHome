@@ -10,7 +10,7 @@ from decimal import Decimal
 import numpy as np
 import pytest
 
-from trader.ml.labels import LabelParams
+from trader.swing.costs import LabelParams
 from trader.swing.daily import Daily
 from trader.swing.factors import (
     HISTORY,

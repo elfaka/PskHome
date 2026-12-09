@@ -10,7 +10,6 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Collection
-from decimal import Decimal
 from typing import Protocol
 
 from trader.domain import AccountBalance, ExecutionEvent, OrderRequest, OrderState, Quote
@@ -51,11 +50,3 @@ class Broker(Protocol):
     def subscribe_executions(self) -> AsyncIterator[ExecutionEvent]: ...
 
     async def close(self) -> None: ...
-
-
-class CostModel(Protocol):
-    """수수료·세금 계산. 구현체는 설정값으로만 계산한다."""
-
-    def commission(self, side_is_buy: bool, notional: Decimal) -> Decimal: ...
-
-    def tax(self, side_is_buy: bool, notional: Decimal) -> Decimal: ...

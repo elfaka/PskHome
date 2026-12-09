@@ -56,6 +56,11 @@ class BarAggregator:
             cur.volume += q.volume
         return done
 
+    def forget(self, symbol: str) -> None:
+        """볼 종목에서 빠진 종목의 만들던 봉·마지막 봉 시각을 지운다."""
+        self._building.pop(symbol, None)
+        self._last_done.pop(symbol, None)
+
     def _close(self, symbol: str, b: _Building) -> BarUpdate:
         prev = self._last_done.get(symbol)
         missing = 0

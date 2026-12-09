@@ -104,3 +104,8 @@ def test_bar_aggregation_and_gap_detection() -> None:
     done = agg.add(quote(103, sec=60 * 6))
     assert done is not None and done.bar.start_ts == T0 + timedelta(minutes=5)
     assert done.missing_before == 3
+    # 볼 종목에서 빠졌다가 다시 들어오면 그사이 공백을 봉 누락으로 세지 않는다
+    agg.forget(done.bar.symbol)
+    agg.add(quote(104, sec=60 * 30))
+    again = agg.add(quote(105, sec=60 * 31))
+    assert again is not None and again.missing_before == 0

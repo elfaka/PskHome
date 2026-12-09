@@ -28,28 +28,20 @@ trader/
 │   ├── control.py         # 운영 설정(DB 원본)·첫 옮기기(resolve_settings)·실시간 반영, 전략 스위치, 적용값·상태 신호 기록 (engine_state)
 │   ├── universe.py        # 오늘 볼 종목: 고정 또는 외국인·기관 순매수 상위 자동 선정 (하루 1번, engine_state universe)
 │   ├── breadth.py         # 시장 폭 그림자 기록: 평일 20:30 이후 하루 1번 과매도 비율 (engine_state breadth, ≥30% 면 BREADTH_SIGNAL). 주문과 무관
-│   ├── ml/                # 머신러닝 (4단계, 엔진 실행 경로와 분리). DB·운영 안 씀, 결과는 data/ (git 제외)
-│   │   ├── collect.py     #   학습용 1분봉 과거 기록 → data/minutes/{stocks,index}/*.csv (trader ml collect, 이어 받기·재시도). --interval 1d 면 일봉 → data/daily (스윙 검증)
-│   │   ├── features.py    #   특징 — 학습·운영 공용 (봉 완성 시점까지 값만, 지수는 1분 늦춘 값, 15분봉 ATR). FEATURES 를 바꾸면 재학습
-│   │   ├── labels.py      #   라벨 3종(목표·손절·시간 만료) — 다음 봉 시가 매수, ATR 손절·목표, 한 봉에 둘 다면 손절, 15:15 청산, 비용 차감
-│   │   ├── dataset.py     #   CSV → 정규장 봉 → IndicatorBook·특징·라벨 표 (+기준선: 규칙 가격 점수·골든크로스)
-│   │   └── train.py       #   배수 9조합 비교·walk-forward·마지막 최종 확인 구간·슬리피지 20bp 민감도, 기대 순수익 점수, 보고서 (trader ml train)
+│   ├── collect.py         # 검증용 과거 기록 수집 (trader collect, 이어 받기·재시도): 1분봉 → data/minutes, --interval 1d 면 일봉 → data/daily. 엔진 실행 경로와 분리
 │   ├── swing/             # 스윙(며칠 보유) 검증 — 일봉 백테스트 (trader swing backtest). 엔진 실행 경로와 분리, 결과는 data/swing/
+│   │   ├── costs.py       #   검증 비용·청산 기준 (LabelParams: 수수료·세금·슬리피지·ATR 배수, 손절·목표·만료 번호)
 │   │   ├── daily.py       #   일봉 읽기·정리(가격제한폭 밖 고·저가 자르기, 거래정지일 빼기)·지표 (그날 종가까지만)
 │   │   ├── exits.py       #   다음 날 시가 매수 → ATR 손절·목표(같은 날 둘 다면 손절, 시가 갭은 시가) 또는 최대 보유일 종가
-│   │   └── backtest.py    #   조건 10 × 청산 16, 코스피 대비 초과 수익, 해마다 walk-forward, 최종 확인, 이미 본 기간은 참고만.
+│   │   ├── backtest.py    #   조건 10 × 청산 16, 코스피 대비 초과 수익, 해마다 walk-forward, 최종 확인, 이미 본 기간은 참고만.
 │   │                      #   --universe-top N: 판단일마다 그날까지 60일 평균 거래대금 상위 N종목만 (선택 편향 줄이기)
-│   │   ├── portfolio.py   #   계좌 시뮬레이션 (trader swing portfolio): 시작 자금·동시 보유 한도·RSI 낮은 순, 날짜순 매매·종가 평가
 │   │   ├── breadth.py     #   시장 폭 검증 (trader swing breadth): 거래대금 상위 N 중 RSI<30 비율 ≥ 기준 → 지수 매수 H일, 아무 날·무작위 비교
-│   │   ├── trend.py       #   지수 추세 전략 (trader swing trend): 069500 월말 종가 > 200일선이면 보유, 아니면 현금 vs 단순 보유
-│   │   ├── tilt.py        #   3a 대형주 저변동성 기울이기 (trader swing tilt): 코스피 근사 시총 상위 200, 시총 비중 × (1 + 0.5 × 저변동성 순위), 발행주식수는 trader swing shares
 │   │   ├── voltarget.py   #   3b 변동성 타깃팅 (trader swing voltarget): 069500 비중 = clip(1년 평균 σ20 / 최근 σ20, 50~100%), 주 1회·10%p 띠
-│   │   ├── trailing.py    #   트레일링 익절 검증 (trader swing trailing): 과매도 진입 고정, B0(손절 2·목표 4 ATR) vs 최고 수익률·5일선 트레일링 3종
 │   │   └── factors.py     #   F-1 가격 팩터 (trader swing factors): 모멘텀 12-1·단기 반전·저변동성·52주 신고가, 월별 5분위·NW t·IC·비용 차감
 │   ├── recovery.py        # 재시작 복구
 │   ├── engine.py          # 시세 루프·체결 루프·감시 루프
 │   ├── app.py             # 설정 → 엔진 조립, 스키마 버전 확인
-│   └── cli.py             # trader run | halt | resume | status
+│   └── cli.py             # trader run | halt | resume | status | collect | swing {backtest,breadth,factors,voltarget}
 ├── migrations/            # Alembic (스키마 변경은 여기로만)
 ├── db/create_users.sql    # 운영 계정 SQL — 작성만, 실행은 사용자
 ├── db/dev-init/           # 로컬 컨테이너 초기화
@@ -155,6 +147,13 @@ trader/
 17. 지연·집계 데이터(수급·지수·VIX)는 데이터 시각과 함께 다루고, 오래되면 쓰지 않는다(점수 0).
 18. 상·하한가를 주는 공급부(stocksim)인데 값이 없으면 매수하지 않는다.
 
+## 정리한 검증 코드 (2026-12-09 사용자 결정)
+
+실패했거나 실행하지 않은 검증 코드는 지웠다 (git 기록에만 남는다): ML 학습(`trader ml train`, ml/features·labels·dataset·train),
+스윙 `portfolio`·`trend`·`trailing`·`tilt`·`shares`. 아래 "이후 단계" 의 해당 결과 기록은 판단 근거로 남겨 둔다.
+수집 명령은 `trader ml collect` → **`trader collect`** 로 바뀌었다. numpy 는 `research` 의존성 그룹(개발 PC 전용, 엔진 이미지에 없음), lightgbm 은 뺐다.
+엔진 시세 클라이언트는 `ALLOWED_PATHS` 에 있는 경로만 호출한다 (목록 밖이면 `StockSimError`).
+
 ## 작업 규칙
 
 - 단위마다 `uv run ruff check . ; uv run ruff format --check . ; uv run mypy ; uv run pytest -q` 를 돌린다 (로컬 MySQL 컨테이너 필요).
@@ -195,10 +194,10 @@ trader/
   - 입력·응답·모델 버전·이후 결과를 모두 기록. 뉴스 본문에 섞인 지시문(프롬프트 인젝션)을 데이터로만 다룬다.
   - 과거 데이터 백테스트는 LLM 이 결과를 이미 알 수 있어(미래 정보 유입) 실제보다 좋게 나올 수 있다.
   - 모델 선택(다른 대화의 `gpt-6.2-sol`·`gpt-6-luna`·`gpt-6.2-astra` 등)은 착수 때 공식 문서로 확인한다.
-- **4단계 LightGBM** (진행 중, 사용자 결정 2026-11-30 — 실계좌 2단계보다 먼저):
+- **4단계 LightGBM** (실전 후보 없음으로 종료, 학습 코드는 2026-12-09 삭제 — 아래는 기록):
   맞힐 대상 = 지금 사면 손절가보다 목표가에 먼저 닿을 확률(위험 관리와 같은 ATR 배수·장마감 청산·비용 차감).
   학습 종목 = 순매수 상위에 자주 든 대형주 20~30개. 학습은 개발 PC, 모델 파일은 저장소에 커밋해 이미지에 포함.
-  ML-1 수집(`trader ml collect` — 백엔드 `/api/stocksim/history`, 장 마감 뒤에, 운영 엔진과 토스 한도를 나눠 쓴다)
+  ML-1 수집(`trader collect` — 백엔드 `/api/stocksim/history`, 장 마감 뒤에, 운영 엔진과 토스 한도를 나눠 쓴다)
   → ML-2 특징·학습·검증 → ML-3 그림자 전략 "장중 점수 (ML)" → ML-4 주문 전략 교체 판단(사용자).
   학습 규칙 (사용자 결정 2026-11-30): 라벨은 목표 도달·손절 도달·시간 만료(15:15) 3종, 비용 차감 수익. 한 봉에 둘 다 닿으면 손절.
   손절 1.0/1.5/2.0 × 목표 2/3/4 ATR 을 walk-forward(앞→뒤)로 비교하고, 마지막 구간(기본 15%)은 고른 설정으로 한 번만 최종 확인.
@@ -213,17 +212,17 @@ trader/
   기대 순수익이 플러스인 매수 시점이 거의 없다 (walk-forward 563건 +0.09%@10bp·−0.11%@20bp, 최종 확인 0건). 대형주 당일 청산 구조로는 비용을 못 넘는다.
   이 최종 확인 구간(2026-08-14~11-30)은 이미 봤다 — 다음 학습은 더 뒤 기간으로 최종 확인한다.
   학습: `trader ml train --commission-buy … --commission-sell … --sell-tax … --slippage-bps …` (비용은 기본값 없이 설정 화면 값).
-  결과 `data/ml/<버전>/` model.txt·meta.json(특징·라벨 조건·비용·기간·성능·sha256)·report.md. numpy·lightgbm 은 `ml` 의존성 그룹.
+  결과 `data/ml/<버전>/` model.txt·meta.json(특징·라벨 조건·비용·기간·성능·sha256)·report.md. (학습 코드·lightgbm 의존성은 삭제)
   특징은 비율이라 float, 라벨의 가격 계산은 Decimal. 미래 정보 없음은 테스트(뒷날을 바꿔도 앞날 행이 같다)로 확인한다.
   시간 순서 분할 검증. 규칙만 / +LLM / +ML 을 가상매매로 비교(`strategy_id`·그림자 전략으로 구분),
   지표는 적중률이 아니라 거래당 기대수익·MDD·손익비·비용 차감 후 수익.
-- **스윙(며칠 보유) 검증** (사용자 결정 2026-11-30, 당일 매매가 비용을 못 넘어서): S-1 일봉 수집(`trader ml collect --interval 1d` → data/daily,
+- **스윙(며칠 보유) 검증** (사용자 결정 2026-11-30, 당일 매매가 비용을 못 넘어서): S-1 일봉 수집(`trader collect --interval 1d` → data/daily,
   종목은 상장일부터·코스피 2014-07 부터, 수정주가) → S-2 `trader swing backtest` (비용 인자 필수).
   평가는 **코스피 대비 초과 수익**(거래 순수익 − 같은 기간 코스피). 고르는 기준은 20bp 에서도 코스피를 이기는 것.
   첫 결과(2026-11-30): 개발 구간(2014-07~2024-10)에서 "눌림(60일선 위·5일 −5% 이하) · 보유 20일" 을 골랐지만
   **최종 확인(2024-10~2026-08)에서 코스피 대비 −0.43%(10bp) → 실전 후보 아님**. 조건 없이 20일 보유해도 개발 구간 코스피 대비 +0.84% —
   30종목이 지금 고른 대형주라 생기는 선택 편향의 크기다. 엔진(15:15 청산 등)은 바꾸지 않았다.
-  S-2b: 상장 보통주 전체 일봉(`trader ml collect --interval 1d --universe common --since 2014-01-01`, 백엔드 `/api/stocksim/universe`)
+  S-2b: 상장 보통주 전체 일봉(`trader collect --interval 1d --universe common --since 2014-01-01`, 백엔드 `/api/stocksim/universe`)
   + `--universe-top 300` 으로 다시 검증 (상장폐지 종목은 목록에 없어 빠지는 편향은 남는다).
   S-2b 결과(2026-11-30, 2,548종목·그날 거래대금 상위 300): 조건 없이 사면 코스피 대비 −0.6~−1.3% (30종목 때의 + 는 선택 편향이었다).
   개발 구간 상위 15개가 모두 **과매도(RSI14 < 30)**. 고른 설정 "과매도 · 손절 2·목표 4 ATR, 최대 20일" 이

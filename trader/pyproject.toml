@@ -27,14 +27,13 @@ dev = [
   "mypy>=1.13",
 ]
 
-# 머신러닝 (trader ml train). 엔진 실행 경로는 아직 쓰지 않는다 — ML-3 에서 운영 의존성으로 옮긴다
-ml = [
+# 검증 (trader swing ...). 엔진 실행 경로는 쓰지 않아 운영 이미지에 넣지 않는다
+research = [
   "numpy>=2.0,<3",
-  "lightgbm>=4.5,<5",
 ]
 
 [tool.uv]
-default-groups = ["dev", "ml"]
+default-groups = ["dev", "research"]
 
 [build-system]
 requires = ["hatchling>=1.25"]

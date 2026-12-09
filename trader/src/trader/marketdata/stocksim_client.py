@@ -29,14 +29,22 @@ ALLOWED_PATHS = (
     "/market",
     "/rankings/investors",  # 종목 자동 선정 (외국인·기관 순매수 상위)
     "/chart/{symbol}",  # 새로 들어온 종목의 지표 미리 채우기 (1분봉)
-    "/history/{symbol}",  # 학습·검증용 1분봉·일봉 과거 기록 (trader ml collect)
+    "/history/{symbol}",  # 학습·검증용 1분봉·일봉 과거 기록 (trader collect)
     "/market/{symbol}/history",  # 같은 용도의 지수(코스피·코스닥) 1분봉·일봉
-    "/universe",  # 상장 종목 목록 — 스윙 검증 종목군 수집 (trader ml collect --universe common)
-    "/shares",  # 발행주식수 (최대 200종목) — 3a 근사 시가총액 (trader swing shares)
+    "/universe",  # 상장 종목 목록 — 스윙 검증 종목군 수집 (trader collect --universe common)
 )
 HISTORY_INTERVALS = ("1m", "1d")
 
 _SYMBOL = re.compile(r"^[A-Za-z0-9]{1,12}$")
+# 허용 목록을 실제 검사에 쓴다 — {symbol} 자리는 영숫자 1~12자만 (경로 조작·목록 밖 호출을 막는다)
+_ALLOWED = tuple(
+    re.compile("^" + re.escape(t).replace(re.escape("{symbol}"), "[A-Za-z0-9]{1,12}") + "$")
+    for t in ALLOWED_PATHS
+)
+
+
+def allowed_path(path: str) -> bool:
+    return any(r.match(path) for r in _ALLOWED)
 
 
 class StockSimError(Exception):
@@ -83,6 +91,8 @@ class StockSimClient:
         await self._http.aclose()
 
     async def _get(self, path: str, params: Mapping[str, str] | None = None) -> Any:
+        if not allowed_path(path):
+            raise StockSimError(f"허용 목록에 없는 경로: {path!r}")
         try:
             res = await self._http.get(path, params=params)
         except httpx.HTTPError as e:
@@ -126,16 +136,6 @@ class StockSimClient:
         stocks = data.get("stocks") if isinstance(data, dict) else None
         if not isinstance(stocks, list) or not all(isinstance(s, dict) for s in stocks):
             raise StockSimError("universe 응답 형식 오류")
-        return stocks
-
-    async def shares(self, symbols: list[str]) -> list[dict[str, Any]]:
-        """발행주식수 [{symbol, name, market, securityType, status, sharesOutstanding(문자열)}] — 최대 200종목."""
-        if not symbols or len(symbols) > 200 or not all(_SYMBOL.match(x) for x in symbols):
-            raise StockSimError("shares 종목 목록 오류 (1~200개, 영숫자)")
-        data = await self._get("/shares", {"symbols": ",".join(symbols)})
-        stocks = data.get("stocks") if isinstance(data, dict) else None
-        if not isinstance(stocks, list) or not all(isinstance(x, dict) for x in stocks):
-            raise StockSimError("shares 응답 형식 오류")
         return stocks
 
     async def market(self) -> dict[str, Any]:

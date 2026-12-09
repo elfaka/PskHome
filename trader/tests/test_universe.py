@@ -346,3 +346,18 @@ async def test_feed_polls_changed_symbols_and_backs_off_on_total_failure() -> No
 def test_quote_helper_still_matches_risk_defaults() -> None:
     # 다른 테스트가 쓰는 기본 시세가 1회 주문·보유 한도 안이어야 위 검사들이 의미가 있다
     assert quote(10_000).price == 10_000 and T0.tzinfo is not None
+
+
+async def test_client_refuses_paths_outside_the_allow_list() -> None:
+    from trader.marketdata.stocksim_client import StockSimError, allowed_path
+
+    assert allowed_path("/trades/005930") and allowed_path("/market/KOSPI/history")
+    assert (
+        not allowed_path("/orders") and not allowed_path("/trades/../reset") and not allowed_path("/shares")
+    )
+    c = StockSimClient("http://backend.invalid")
+    try:
+        with pytest.raises(StockSimError, match="허용 목록"):
+            await c._get("/portfolio")
+    finally:
+        await c.close()

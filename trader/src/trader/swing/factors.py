@@ -40,7 +40,7 @@ import numpy.typing as npt
 from numpy.lib.stride_tricks import sliding_window_view
 
 from trader.clock import KST
-from trader.ml.labels import LabelParams
+from trader.swing.costs import LabelParams
 from trader.swing.daily import Daily, clean
 
 F = npt.NDArray[np.float64]

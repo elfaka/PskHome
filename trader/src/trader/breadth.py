@@ -29,8 +29,8 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from trader.clock import kst_trade_date, to_kst
+from trader.collect import common_stocks
 from trader.marketdata.stocksim_client import StockSimClient, StockSimError, parse_ts
-from trader.ml.collect import common_stocks
 from trader.storage.store import TradingStore
 
 log = logging.getLogger(__name__)

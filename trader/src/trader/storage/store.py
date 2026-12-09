@@ -209,6 +209,11 @@ class SqlTradingStore:
 
     # ── 계좌·잔고 ────────────────────────────────────────────────────────
 
+    def find_account(self, name: str) -> int | None:
+        with self._engine.connect() as c:
+            acc = c.execute(select(m.accounts.c.id).where(m.accounts.c.name == name)).scalar()
+        return None if acc is None else int(acc)
+
     def ensure_account(
         self, name: str, broker: str, currency: str, initial_cash: Decimal, now: datetime
     ) -> int:

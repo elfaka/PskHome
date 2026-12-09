@@ -10,7 +10,6 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from trader.ml.labels import STOP, TAKE, TIMEOUT, LabelParams
 from trader.swing.backtest import (
     ALL,
     Index,
@@ -24,6 +23,7 @@ from trader.swing.backtest import (
     save,
     split_periods,
 )
+from trader.swing.costs import STOP, TAKE, TIMEOUT, LabelParams
 from trader.swing.daily import Daily, clean, indicators, read_daily
 from trader.swing.exits import ExitRule, outcomes
 

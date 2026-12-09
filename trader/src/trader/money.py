@@ -8,7 +8,6 @@ from typing import Literal
 # DB 컬럼 정밀도와 맞춘다 (migrations 참고)
 AMOUNT_PLACES = Decimal("0.0001")  # DECIMAL(20,4): 금액·가격
 QTY_PLACES = Decimal("0.000001")  # DECIMAL(20,6): 수량
-RATE_PLACES = Decimal("0.00000001")  # DECIMAL(10,8): 비율
 
 RoundingMode = Literal["down", "half_up"]
 

@@ -1,4 +1,4 @@
-"""학습·검증용 1분봉·일봉 과거 기록 모으기 (`trader ml collect`, 일봉은 `--interval 1d` → 기본 저장 위치 data/daily).
+"""학습·검증용 1분봉·일봉 과거 기록 모으기 (`trader collect`, 일봉은 `--interval 1d` → 기본 저장 위치 data/daily).
 
 백엔드 stocksim `history` API 를 과거 쪽으로 한 페이지(최대 200개)씩 이어 불러 종목별 CSV 로 저장한다.
 - 파일: <out>/stocks/<종목>.csv, <out>/index/<지수>.csv — 열 time,open,high,low,close,volume (값은 받은 문자열 그대로)
