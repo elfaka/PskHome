@@ -14,6 +14,7 @@ import {
   getTraderStats,
   traderSetStrategy,
   type ChartInterval,
+  type PerformanceDays,
   type TraderActivity,
   type TraderDecision,
   type TraderPerformanceRow,
@@ -28,13 +29,14 @@ import { errorMessage } from "@/lib/errorMessage";
 import { TONE_TEXT } from "@/lib/stocksim/format";
 import { usePolling } from "@/lib/stocksim/usePolling";
 import { Select } from "@/components/ui/Field";
-import { formatDec, formatKst, formatRatioPct, signOf } from "@/lib/trader/decimal";
+import { cmpDec, formatDec, formatKst, formatRatioPct, signOf } from "@/lib/trader/decimal";
 import {
   actionLabel,
   actionTone,
   actorLabel,
   CATEGORY_LABEL,
   HORIZON_LABEL,
+  HORIZON_NOTE,
   PART_LABEL,
   PART_ORDER,
   reasonKo,
@@ -54,6 +56,7 @@ import {
   RejectionSection,
   ScorePartsCard,
   ScoreTrendSection,
+  Segmented,
   StatsRow,
   SymbolChartSection,
   UniverseStrip,
@@ -688,7 +691,6 @@ export function DecisionsPanel() {
     10_000,
     "판단 기록을 불러오지 못했습니다."
   );
-  const perf = usePolling("perf", getTraderPerformance, 60_000, "신호 성과를 불러오지 못했습니다.");
   return (
     <div className="space-y-4">
       <DecisionSummary decisions={decisions.data} />
@@ -721,36 +723,149 @@ export function DecisionsPanel() {
           {decisions.data?.map((d) => <DecisionRow key={d.id} d={d} />)}
         </DataTable>
       </Section>
-      <PerformanceSection rows={perf.data} error={perf.error} />
+      <PerformanceSection />
     </div>
   );
 }
 
-/** 신호 성과 — 전략·신호별 카드, 기간별 평균 수익률·승률·최대 유리/불리 */
-function PerformanceSection({ rows, error }: { rows: TraderPerformanceRow[] | null; error: string | null }) {
+const PERIODS: { value: PerformanceDays; label: string }[] = [
+  { value: "all", label: "전체" },
+  { value: 20, label: "최근 20거래일" },
+  { value: 5, label: "최근 5거래일" },
+];
+/** 이 건수 미만이면 결론을 내리지 않는다 */
+const MIN_SAMPLE = 30;
+
+/**
+ * 매수 카드 한 줄 판정 — 규칙대로(rule)에 평가된 신호가 있으면 그것, 없으면 30분 뒤 기준.
+ * 비교는 문자열 Decimal(`cmpDec`)로 한다.
+ */
+function performanceVerdict(list: TraderPerformanceRow[]): { basis: string; text: string; tone: string } | null {
+  const row = list.find((r) => r.horizon === "rule" && r.count > 0) ?? list.find((r) => r.horizon === "30m" && r.count > 0);
+  if (!row) return null;
+  const net = row.netAvgReturnPct ?? null;
+  const t = row.tStat ?? null;
+  let word: string;
+  let tone: string = TONE_TEXT.flat;
+  if (row.count < MIN_SAMPLE) word = `표본 부족 (${MIN_SAMPLE}건 미만)`;
+  else if (net == null) word = "비용 정보가 없어 판단 못 함";
+  else if (cmpDec(net, "0") !== 1) {
+    word = "비용 뒤 마이너스";
+    tone = TONE_TEXT.down;
+  } else if (t != null && cmpDec(t, "2") !== -1) {
+    word = "비용 뒤 플러스 (통계적으로 의미 있음)";
+    tone = TONE_TEXT.up;
+  } else word = "플러스지만 확실하지 않음";
+  return {
+    basis: `${HORIZON_LABEL[row.horizon] ?? row.horizon} 기준`,
+    text: `비용 뒤 평균 ${formatRatioPct(net, 2)} · ${row.count}건 · t ${t == null ? "—" : formatDec(t, 1)} — ${word}`,
+    tone,
+  };
+}
+
+/** 비율 → 부호 있는 퍼센트 (없으면 —) */
+function PctCell({ value, title }: { value: string | null | undefined; title?: string }) {
+  return (
+    <td className="py-1.5 pl-3 text-right tabular-nums" title={title}>
+      {value == null ? <span className="text-fg-subtle">—</span> : <Signed value={value} digits={2} pct />}
+    </td>
+  );
+}
+
+const PERF_HEAD = ["건수", "총수익", "순수익", "기준선 대비", "t값", "승률(비용 뒤)", "최악"];
+
+/** 전략·신호 카드의 기간별 숫자 표 (좁은 화면에서는 카드 안에서 가로 스크롤) */
+function PerformanceTable({ list }: { list: TraderPerformanceRow[] }) {
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full min-w-[34rem] text-xs">
+        <thead>
+          <tr className="text-[11px] text-fg-subtle">
+            <th scope="col" className="py-1 text-left font-medium">기간</th>
+            {PERF_HEAD.map((h) => (
+              <th key={h} scope="col" className="whitespace-nowrap py-1 pl-3 text-right font-medium">
+                {h}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {list.map((r) => {
+            const done = r.count > 0;
+            const rule = r.horizon === "rule";
+            return (
+              <tr key={r.horizon} className="border-t border-line/60">
+                <th scope="row" className="py-1.5 text-left font-normal text-fg-muted">
+                  {HORIZON_LABEL[r.horizon] ?? r.horizon}
+                  {HORIZON_NOTE[r.horizon] && (
+                    <span className="block whitespace-nowrap text-[10px] text-fg-subtle">({HORIZON_NOTE[r.horizon]})</span>
+                  )}
+                </th>
+                <td className="py-1.5 pl-3 text-right tabular-nums text-fg-muted">
+                  {r.count}
+                  {r.pending ? <span className="text-fg-subtle"> +{r.pending}</span> : null}
+                </td>
+                {/* 규칙대로는 엔진이 비용을 뺀 값만 있다 → 총수익 칸은 비운다 */}
+                <PctCell value={done && !rule ? r.avgReturnPct : null} />
+                <PctCell value={done ? r.netAvgReturnPct : null} />
+                <PctCell
+                  value={done ? r.edgePct : null}
+                  title={r.baselinePct != null ? `기준선 ${formatRatioPct(r.baselinePct, 2)} (1분봉 ${formatDec(r.baselineCount ?? null)}개)` : undefined}
+                />
+                <td className="py-1.5 pl-3 text-right tabular-nums text-fg">{done && r.tStat != null ? formatDec(r.tStat, 1) : "—"}</td>
+                <td className="py-1.5 pl-3 text-right tabular-nums text-fg">
+                  {done && r.netWinRate != null ? formatRatioPct(r.netWinRate, 0, false) : "—"}
+                </td>
+                <PctCell value={done ? r.worstPct : null} />
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+/** 신호 성과 — 기간 고르기, 전략·신호별 카드(한 줄 판정 · 기간별 숫자 표 · 평균 수익률 막대·승률 링) */
+function PerformanceSection() {
+  const [days, setDays] = useState<PerformanceDays>("all");
+  const perf = usePolling(`perf:${days}`, () => getTraderPerformance(days), 60_000, "신호 성과를 불러오지 못했습니다.");
+  const rows = perf.data;
   const groups = new Map<string, TraderPerformanceRow[]>();
   for (const r of rows ?? []) {
     const k = `${r.strategyId}|${r.action}`;
     groups.set(k, [...(groups.get(k) ?? []), r]);
   }
-  const all = (rows ?? []).filter((r) => r.count > 0);
-  const maxAbs = Math.max(0.001, ...all.map((r) => Math.abs(Number(r.avgReturnPct ?? 0))));
+  const cost = rows?.find((r) => r.costPct != null)?.costPct ?? null;
   return (
-    <Section title="신호 성과">
-      <p className="mb-3 rounded-control bg-surface-2 px-3 py-2 text-[11px] text-fg-muted">
-        신호가 난 뒤 5분·15분·30분·장마감 시점에 가격이 <b className="font-medium text-fg">신호 방향으로</b> 얼마나 움직였는지입니다. 매수는 오르면 +,
-        매도·청산은 내리면 + 입니다. 승률은 + 로 끝난 비율, 최대 유리·불리는 그 사이 가장 좋았던·나빴던 폭의 평균입니다. 주문 여부와 상관없이 모든 신호를 평가합니다.
-      </p>
-      {error && <Alert className="mb-2">{error}</Alert>}
+    <Section title="신호 성과" aside={<Segmented<PerformanceDays> label="기간" value={days} options={PERIODS} onChange={setDays} />}>
+      <div className="mb-3 space-y-1 rounded-control bg-surface-2 px-3 py-2 text-[11px] text-fg-muted">
+        <p>
+          신호가 난 뒤 5분·15분·30분·장마감 시점에 가격이 <b className="font-medium text-fg">신호 방향으로</b> 얼마나 움직였는지입니다 (매수는 오르면 +,
+          매도·청산은 내리면 +). 주문 여부와 상관없이 모든 신호를 평가합니다.
+        </p>
+        <p>
+          <b className="font-medium text-fg">총수익</b>은 비용 전 평균, <b className="font-medium text-fg">순수익</b>은 수수료·세금·슬리피지
+          {cost ? `(왕복 ${formatRatioPct(cost, 2, false)})` : ""}를 뺀 평균입니다. <b className="font-medium text-fg">기준선 대비</b>는 같은 종목·같은 날 아무
+          1분봉에서 샀을 때보다 얼마나 나았는지(비용 전), <b className="font-medium text-fg">t값</b>은 평균이 우연이 아닐 정도로 2 이상이면 믿을 만하다고 봅니다.
+          {MIN_SAMPLE}건 미만은 판단하지 않습니다.
+        </p>
+        <p>
+          <b className="font-medium text-fg">규칙대로</b>는 다음 봉 시가에 사서 위험 관리처럼 ATR 손절·목표, 15:15 청산을 따랐다면의 비용 뒤 수익입니다.
+          매도·청산은 판 뒤 피한 손실이라 비용을 빼지 않습니다 (순수익·비용 뒤 승률 없음).
+        </p>
+      </div>
+      {perf.error && <Alert className="mb-2">{perf.error}</Alert>}
       {rows && groups.size === 0 && <p className="py-4 text-center text-xs text-fg-subtle">평가할 신호가 아직 없습니다.</p>}
       <div className="grid gap-4 lg:grid-cols-2 2xl:grid-cols-3">
         {[...groups.entries()].map(([key, list]) => {
           const [sid, action] = key.split("|");
-          const done = list.reduce((a, r) => a + r.count, 0);
-          const pending = list.reduce((a, r) => a + r.pending, 0);
+          const done = list.filter((r) => r.horizon !== "rule").reduce((a, r) => a + r.count, 0);
+          const pending = list.filter((r) => r.horizon !== "rule").reduce((a, r) => a + r.pending, 0);
+          const verdict = action === "BUY" ? performanceVerdict(list) : null;
           return (
             <figure key={key} className="min-w-0 rounded-card border border-line bg-surface p-4">
-              <figcaption className="mb-4 flex flex-wrap items-center justify-between gap-2">
+              <figcaption className="mb-3 flex flex-wrap items-center justify-between gap-2">
                 <span className="flex items-center gap-2 text-sm font-medium text-fg">
                   {strategyLabel(sid)} <ActionBadge action={action} />
                 </span>
@@ -758,73 +873,16 @@ function PerformanceSection({ rows, error }: { rows: TraderPerformanceRow[] | nu
                   평가 {done}건{pending ? ` · 대기 ${pending}건` : ""}
                 </span>
               </figcaption>
-              <PerformanceChart list={list} />
-              <details className="mt-4 border-t border-line pt-2">
-                <summary className="cursor-pointer select-none text-[11px] text-fg-muted">숫자 표로 보기</summary>
-                <table className="w-full text-xs">
-                  <thead>
-                    <tr className="text-left text-[11px] text-fg-subtle">
-                      <th scope="col" className="py-1 font-medium">기간</th>
-                      <th scope="col" className="py-1 font-medium">평균 수익률</th>
-                      <th scope="col" className="py-1 text-right font-medium">승률</th>
-                      <th scope="col" className="py-1 text-right font-medium">최대 유리 / 불리</th>
-                      <th scope="col" className="py-1 text-right font-medium">건수</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {list.map((r) => {
-                      const v = Number(r.avgReturnPct ?? 0);
-                      const w = r.count ? (Math.abs(v) / maxAbs) * 50 : 0;
-                      const up = signOf(r.avgReturnPct) === "up";
-                      const win = Math.max(0, Math.min(100, Number(r.winRate ?? 0) * 100));
-                      return (
-                        <tr key={r.horizon} className="border-t border-line/60">
-                          <td className="py-1.5 text-fg-muted">{HORIZON_LABEL[r.horizon] ?? r.horizon}</td>
-                          <td className="py-1.5">
-                            <div className="flex items-center gap-2">
-                              <span className="relative h-2.5 w-16 shrink-0" aria-hidden>
-                                <span className="absolute inset-y-0 left-1/2 w-px bg-line-strong" />
-                                <span
-                                  className={cn("absolute inset-y-0 rounded-sm", up ? "left-1/2 bg-danger" : "right-1/2 bg-info")}
-                                  style={{ width: `${w}%` }}
-                                />
-                              </span>
-                              {r.count ? <Signed value={r.avgReturnPct} digits={2} pct /> : <span className="text-fg-subtle">—</span>}
-                            </div>
-                          </td>
-                          <td className="py-1.5 text-right tabular-nums">
-                            {r.count ? (
-                              <span className="inline-flex items-center gap-1.5">
-                                <span className="h-1.5 w-10 overflow-hidden rounded-full bg-surface-2" aria-hidden>
-                                  <span className="block h-full rounded-full bg-accent" style={{ width: `${win}%` }} />
-                                </span>
-                                {formatRatioPct(r.winRate, 0, false)}
-                              </span>
-                            ) : (
-                              "—"
-                            )}
-                          </td>
-                          <td className="py-1.5 text-right tabular-nums">
-                            {r.count ? (
-                              <>
-                                <span className={TONE_TEXT.up}>{formatRatioPct(r.avgMfePct, 2)}</span>
-                                <span className="text-fg-subtle"> / </span>
-                                <span className={TONE_TEXT.down}>{formatRatioPct(r.avgMaePct, 2)}</span>
-                              </>
-                            ) : (
-                              "—"
-                            )}
-                          </td>
-                          <td className="py-1.5 text-right tabular-nums text-fg-muted">
-                            {r.count}
-                            {r.pending ? <span className="text-fg-subtle"> +{r.pending}</span> : null}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </details>
+              {verdict && (
+                <p className="mb-3 rounded-control bg-surface-2 px-3 py-2 text-xs">
+                  <span className="text-fg-subtle">{verdict.basis} · </span>
+                  <span className={cn("font-medium tabular-nums", verdict.tone)}>{verdict.text}</span>
+                </p>
+              )}
+              <PerformanceTable list={list} />
+              <div className="mt-4 border-t border-line pt-4">
+                <PerformanceChart list={list} />
+              </div>
             </figure>
           );
         })}

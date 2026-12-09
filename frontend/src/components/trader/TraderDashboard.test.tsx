@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { render, screen, within } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 
@@ -350,6 +350,89 @@ describe("TraderDashboard", () => {
     expect(within(perf).getByRole("meter", { name: "5분 뒤 승률" })).toHaveAttribute("aria-valuenow", "75");
     expect(within(perf).getAllByText("75%").length).toBeGreaterThan(0);
     expect(within(perf).getByText("평가 4건 · 대기 1건")).toBeInTheDocument();
+  });
+
+  it("judges signal performance after costs, with the rule row and a period switch", async () => {
+    const asked: (string | null)[] = [];
+    server.use(
+      http.get("/api/trader/performance", ({ request }) => {
+        asked.push(new URL(request.url).searchParams.get("days"));
+        return HttpResponse.json([
+          {
+            strategyId: "intraday_score", action: "BUY", horizon: "30m", count: 40,
+            avgReturnPct: "0.0050", winRate: "0.6", avgMfePct: "0.008", avgMaePct: "-0.003", pending: 0,
+            costPct: "0.0031000000", netAvgReturnPct: "0.0019000000", netWinRate: "0.55", stdevPct: "0.004",
+            worstPct: "-0.0123", tStat: "3.0042", baselinePct: "0.0010", baselineCount: "12345", edgePct: "0.0040",
+          },
+          {
+            strategyId: "intraday_score", action: "BUY", horizon: "rule", count: 18,
+            avgReturnPct: "-0.0031", winRate: "0.3889", avgMfePct: null, avgMaePct: null, pending: 0,
+            costPct: null, netAvgReturnPct: "-0.0031", netWinRate: "0.3889", stdevPct: "0.011",
+            worstPct: "-0.0215", tStat: "-1.1957", baselinePct: null, baselineCount: null, edgePct: null,
+          },
+          {
+            strategyId: "ma_cross", action: "SELL", horizon: "5m", count: 3,
+            avgReturnPct: "0.0005", winRate: "0.6667", avgMfePct: "0.001", avgMaePct: "-0.001", pending: 0,
+            costPct: null, netAvgReturnPct: null, netWinRate: null, stdevPct: "0.001",
+            worstPct: "-0.0004", tStat: "0.8660", baselinePct: null, baselineCount: null, edgePct: null,
+          },
+        ]);
+      })
+    );
+    const { user } = renderDashboard();
+    await openTab(user, "판단·성과");
+    const perf = await screen.findByRole("region", { name: "신호 성과" });
+
+    // 매수 카드: 규칙대로 행이 있으면 그것으로 판정 (18건 → 표본 부족)
+    expect(await within(perf).findByText("비용 뒤 평균 -0.31% · 18건 · t -1.2 — 표본 부족 (30건 미만)")).toBeInTheDocument();
+    expect(within(perf).getByText("규칙대로 기준 ·", { exact: false })).toBeInTheDocument();
+    const ruleRow = within(perf).getByRole("row", { name: /^규칙대로/ });
+    expect(within(ruleRow).getByText("(ATR 손절·목표·15:15 청산, 비용 뒤)")).toBeInTheDocument();
+    // 규칙대로는 이미 비용 뒤 — 총수익 칸은 비우고 순수익 = 그 값
+    expect(within(ruleRow).getAllByRole("cell").map((c) => c.textContent)).toEqual(["18", "—", "-0.31%", "—", "-1.2", "39%", "-2.15%"]);
+    // 30분 뒤: 총수익·순수익(비용 뒤)·기준선 대비·t값·비용 뒤 승률·최악
+    const row30 = within(perf).getByRole("row", { name: /^30분 뒤/ });
+    expect(within(row30).getAllByRole("cell").map((c) => c.textContent)).toEqual(["40", "+0.50%", "+0.19%", "+0.40%", "3.0", "55%", "-1.23%"]);
+    // 매도 카드: 판정 없음, 순수익·비용 뒤 승률 없음
+    const sellCard = within(perf).getByText("이동평균 교차").closest("figure")!;
+    expect(within(sellCard as HTMLElement).queryByText(/비용 뒤 평균/)).not.toBeInTheDocument();
+    const sellRow = within(sellCard as HTMLElement).getByRole("row", { name: /^5분 뒤/ });
+    expect(within(sellRow).getAllByRole("cell").map((c) => c.textContent)).toEqual(["3", "+0.05%", "—", "—", "0.9", "—", "-0.04%"]);
+    // 비용 설명
+    expect(within(perf).getByText(/왕복 0\.31%/)).toBeInTheDocument();
+
+    // 기간: 기본은 전체(days 없음) → 최근 5거래일 → 최근 20거래일
+    const period = within(perf).getByRole("group", { name: "기간" });
+    expect(within(period).getByRole("button", { name: "전체" })).toHaveAttribute("aria-pressed", "true");
+    await user.click(within(period).getByRole("button", { name: "최근 5거래일" }));
+    await vi.waitFor(() => expect(asked).toContain("5"));
+    await user.click(within(period).getByRole("button", { name: "최근 20거래일" }));
+    await vi.waitFor(() => expect(asked).toContain("20"));
+    expect(asked[0]).toBeNull();
+    expect(within(period).getByRole("button", { name: "최근 20거래일" })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("calls the verdict significant only with 30+ signals, net > 0 and t ≥ 2", async () => {
+    const row = (horizon: string, count: number, net: string, t: string) => ({
+      strategyId: "intraday_score", action: "BUY", horizon, count, avgReturnPct: net, winRate: "0.5", avgMfePct: null,
+      avgMaePct: null, pending: 0, costPct: null, netAvgReturnPct: net, netWinRate: "0.5", stdevPct: "0.01",
+      worstPct: "-0.01", tStat: t, baselinePct: null, baselineCount: null, edgePct: null,
+    });
+    const cases: [ReturnType<typeof row>, string][] = [
+      [row("rule", 45, "0.0021", "2.4"), "비용 뒤 평균 +0.21% · 45건 · t 2.4 — 비용 뒤 플러스 (통계적으로 의미 있음)"],
+      [row("rule", 45, "0.0021", "1.3"), "비용 뒤 평균 +0.21% · 45건 · t 1.3 — 플러스지만 확실하지 않음"],
+      [row("rule", 45, "-0.0004", "-0.5"), "비용 뒤 평균 -0.04% · 45건 · t -0.5 — 비용 뒤 마이너스"],
+      // 규칙대로 평가가 없으면 30분 뒤로
+      [row("30m", 31, "0", "0"), "비용 뒤 평균 0.00% · 31건 · t 0.0 — 비용 뒤 마이너스"],
+    ];
+    for (const [r, text] of cases) {
+      server.use(http.get("/api/trader/performance", () => HttpResponse.json([r])));
+      const { user } = renderDashboard();
+      await openTab(user, "판단·성과");
+      const perf = await screen.findByRole("region", { name: "신호 성과" });
+      expect(await within(perf).findByText(text)).toBeInTheDocument();
+      cleanup();
+    }
   });
 
   it("reviews a settings change and sends only the changed keys after 2FA", async () => {

@@ -67,7 +67,7 @@ function useHoverIndex(n: number, W: number, P: number) {
   return [n > 0 && i != null ? clamp(i) : null, bind] as const;
 }
 
-function Segmented<T extends string | number>({
+export function Segmented<T extends string | number>({
   label,
   value,
   options,

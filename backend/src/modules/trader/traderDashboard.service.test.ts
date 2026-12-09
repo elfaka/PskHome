@@ -24,10 +24,11 @@ const { utcIso } = await import("./traderDb.js");
 beforeEach(() => {
   db.queries = [];
   db.answer = () => [];
+  svc.clearPerformanceCache();
 });
 
 describe("trader dashboard service", () => {
-  it("only reads (every statement is a SELECT)", async () => {
+  it("only reads (every statement is a SELECT or WITH … SELECT)", async () => {
     db.answer = (sql) => (sql.includes("FROM accounts") ? [{ id: 1, name: "paper-default", broker: "paper" }] : []);
     await svc.getSummary("paper-default");
     await svc.getCurrentEquity("paper-default");
@@ -35,7 +36,11 @@ describe("trader dashboard service", () => {
     await svc.listFills("paper-default", 10);
     await svc.listDecisions(10, { strategy: "ma_cross", signalsOnly: true });
     await svc.getPerformance();
-    for (const q of db.queries) expect(q.sql.trimStart().toUpperCase().startsWith("SELECT")).toBe(true);
+    await svc.getPerformance(5);
+    for (const q of db.queries) {
+      expect(q.sql.trimStart().toUpperCase()).toMatch(/^(SELECT|WITH)\b/);
+      expect(q.sql).not.toMatch(/\b(INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER|TRUNCATE)\b/i);
+    }
   });
 
   it("maps summary with decimal strings and UTC ISO times", async () => {
@@ -137,6 +142,136 @@ describe("trader dashboard service", () => {
     expect(score.invalidation).toEqual(["VWAP 하회", "거래량 감소"]);
     expect(score.validUntil).toBe("2026-11-26T00:36:00.000Z");
     expect(ma.ma).toEqual({ fast: "70120", slow: "70050.5", diff: "69.5" });
+  });
+
+  describe("signal performance", () => {
+    const SETTINGS = JSON.stringify({
+      effective: { commission_rate_buy: "0.00015", commission_rate_sell: "0.00015", sell_tax_rate: "0.0018", slippage_bps: "5" },
+    });
+    const perfSql = () => db.queries.find((q) => q.sql.includes("signal_performance"))!;
+
+    it("passes the round-trip cost from settings_effective as parameters and computes it in SQL", async () => {
+      db.answer = (sql) => (sql.includes("settings_effective") ? [{ value: SETTINGS }] : []);
+      await svc.getPerformance();
+      const q = perfSql();
+      expect(q.params).toEqual(["0.00015", "0.00015", "0.0018", "5"]);
+      // 수수료 + 수수료 + 세금 + 슬리피지(bps) × 2 / 10000 — DECIMAL 로
+      expect(q.sql).toMatch(/CAST\(\? AS DECIMAL\(20,10\)\) \+ CAST\(\? AS DECIMAL\(20,10\)\) \+ CAST\(\? AS DECIMAL\(20,10\)\)\s+\+ 2 \* CAST\(\? AS DECIMAL\(20,10\)\) \/ 10000 AS cost/);
+    });
+
+    it("leaves the cost null when settings are missing or malformed", async () => {
+      db.answer = (sql) =>
+        sql.includes("settings_effective")
+          ? [{ value: JSON.stringify({ effective: { commission_rate_buy: "0.00015", commission_rate_sell: "1e-4", sell_tax_rate: "0.0018; DROP" } }) }]
+          : [];
+      await svc.getPerformance();
+      expect(perfSql().params).toEqual(["0.00015", null, null, null]);
+    });
+
+    it("subtracts the cost only from BUY 5m~close rows — rule rows are already net, SELL/EXIT have no net", async () => {
+      await svc.getPerformance();
+      const { sql } = perfSql();
+      // 순수익: 매수만, rule 은 그대로, 그 밖(매수 5분~장마감)은 − 비용. 매도·청산은 CASE 밖이라 NULL
+      const netAvg = "CASE WHEN g.action = 'BUY' THEN CASE WHEN g.horizon = 'rule' THEN g.avg_ret ELSE g.avg_ret - c.cost END END";
+      expect(sql).toContain(`${netAvg} AS net_avg`);
+      expect(sql).toContain(
+        "CASE WHEN g.action = 'BUY' THEN CASE WHEN g.horizon = 'rule' THEN g.win_rate ELSE g.win_after_cost END END AS net_win"
+      );
+      expect(sql).toContain("AVG(CASE WHEN s.status = 'DONE' THEN (s.return_pct > c.cost) END) AS win_after_cost");
+      expect(sql).toContain("CASE WHEN g.action = 'BUY' AND g.horizon <> 'rule' THEN c.cost END AS cost_pct");
+      // t값: 매수는 비용 뒤 평균, 매도·청산은 그대로 평균. 2건 이상·표준편차 > 0
+      expect(sql).toContain(`CASE WHEN g.n >= 2 AND g.sd > 0`);
+      expect(sql).toContain(`(CASE WHEN g.action = 'BUY' THEN ${netAvg} ELSE g.avg_ret END) / (g.sd / SQRT(g.n))`);
+      expect(sql).toContain("STDDEV_SAMP(CASE WHEN s.status = 'DONE' THEN s.return_pct END)");
+      expect(sql).toContain("MIN(CASE WHEN s.status = 'DONE' THEN s.return_pct END) AS worst");
+      // rule 은 장마감 뒤
+      expect(sql).toContain("FIELD(g.horizon, '5m', '15m', '30m', 'close', 'rule')");
+    });
+
+    it("maps the new fields as decimal strings (SELL rows keep null net)", async () => {
+      db.answer = (sql) =>
+        sql.includes("signal_performance")
+          ? [
+              {
+                strategy_id: "intraday_score", action: "BUY", horizon: "30m", n: 18, avg_ret: "0.0012000000", win_rate: "0.5556",
+                avg_mfe: "0.004", avg_mae: "-0.003", pending: 2, sd: "0.00800000", worst: "-0.021000",
+                cost_pct: "0.0031000000", net_avg: "-0.0019000000", net_win: "0.3333", t_stat: "-1.0076",
+                baseline: "0.000300000000", baseline_n: 4321, edge: "0.000900000000",
+              },
+              {
+                strategy_id: "intraday_score", action: "BUY", horizon: "rule", n: 12, avg_ret: "-0.0021000000", win_rate: "0.4167",
+                avg_mfe: null, avg_mae: null, pending: 0, sd: "0.01000000", worst: "-0.015000",
+                cost_pct: null, net_avg: "-0.0021000000", net_win: "0.4167", t_stat: "-0.7275", baseline: null, baseline_n: null, edge: null,
+              },
+              {
+                strategy_id: "intraday_score", action: "SELL", horizon: "5m", n: 3, avg_ret: "0.0005", win_rate: "0.6667",
+                avg_mfe: null, avg_mae: null, pending: 0, sd: "0.00100000", worst: "-0.0004",
+                cost_pct: null, net_avg: null, net_win: null, t_stat: "0.8660", baseline: null, baseline_n: null, edge: null,
+              },
+            ]
+          : [];
+      const [buy, rule, sell] = await svc.getPerformance();
+      expect(buy).toMatchObject({
+        horizon: "30m", count: 18, costPct: "0.0031000000", netAvgReturnPct: "-0.0019000000", netWinRate: "0.3333",
+        stdevPct: "0.00800000", worstPct: "-0.021000", tStat: "-1.0076", baselinePct: "0.000300000000", baselineCount: "4321",
+        edgePct: "0.000900000000",
+      });
+      expect(rule).toMatchObject({ horizon: "rule", costPct: null, netAvgReturnPct: "-0.0021000000", baselinePct: null, edgePct: null });
+      expect(sell).toMatchObject({ action: "SELL", netAvgReturnPct: null, netWinRate: null, costPct: null, tStat: "0.8660" });
+    });
+
+    it("builds the 1-minute baseline from the strategy's BUY symbol-days, per horizon", async () => {
+      await svc.getPerformance();
+      const { sql } = perfSql();
+      expect(sql).toContain("WHERE action = 'BUY' AND horizon IN ('5m', '15m', '30m', 'close')");
+      expect(sql).toContain("bars.interval_s = 60");
+      // KST 거래일 범위 (UTC naive start_ts) — 인덱스를 타는 범위 조건
+      expect(sql).toContain("bars.start_ts >= x.kd - INTERVAL 9 HOUR AND bars.start_ts < x.kd + INTERVAL 15 HOUR");
+      for (const m of [5, 15, 30]) expect(sql).toContain(`b1.start_ts = b0.start_ts + INTERVAL ${m} MINUTE`);
+      expect(sql.match(/b1\.close \/ b0\.close - 1/g)).toHaveLength(3);
+      // 장마감 = 그날 마지막 봉
+      expect(sql).toContain("MAX(start_ts) AS last_ts");
+      expect(sql).toContain("SELECT 'close' AS horizon, b0.symbol, b0.kd, l.close / b0.close - 1 AS ret");
+      // 기준선은 전략별 평균, 매수 행에만 붙는다. edge = 평균(비용 전) − 기준선
+      expect(sql).toContain("GROUP BY s.strategy_id, r.horizon");
+      expect(sql).toContain("LEFT JOIN base ON g.action = 'BUY' AND base.strategy_id = g.strategy_id AND base.horizon = g.horizon");
+      expect(sql).toContain("g.avg_ret - base.baseline AS edge");
+      expect(sql).toContain("DATE(p.signal_ts + INTERVAL 9 HOUR) AS kd");
+    });
+
+    it("limits to the N most recent KST trade dates only when days is given", async () => {
+      await svc.getPerformance();
+      expect(perfSql().sql).not.toContain("recent AS");
+      expect(perfSql().params).toHaveLength(4);
+
+      db.queries = [];
+      await svc.getPerformance(20);
+      const q = perfSql();
+      expect(q.sql).toContain(
+        "SELECT DISTINCT DATE(signal_ts + INTERVAL 9 HOUR) AS kd FROM signal_performance ORDER BY kd DESC LIMIT ?"
+      );
+      expect(q.sql).toContain("WHERE DATE(p.signal_ts + INTERVAL 9 HOUR) >= (SELECT since FROM recent)");
+      expect(q.params).toEqual([null, null, null, null, 20]);
+    });
+
+    it("parses the days parameter", () => {
+      expect(svc.parsePerformanceDays(undefined)).toBe("all");
+      expect(svc.parsePerformanceDays("")).toBe("all");
+      expect(svc.parsePerformanceDays("5")).toBe(5);
+      expect(svc.parsePerformanceDays("20")).toBe(20);
+      for (const bad of ["7", "05", "5.0", "abc", ["5"], 5]) expect(svc.parsePerformanceDays(bad)).toBeNull();
+    });
+
+    it("caches each period for 60 seconds so the dashboard poll does not recompute", async () => {
+      await svc.getPerformance();
+      await svc.getPerformance();
+      await svc.getPerformance("all");
+      const perfCount = () => db.queries.filter((q) => q.sql.includes("signal_performance")).length;
+      expect(perfCount()).toBe(1);
+      await svc.getPerformance(5);
+      await svc.getPerformance(5);
+      expect(perfCount()).toBe(2);
+    });
   });
 
   it("clamps limits", () => {

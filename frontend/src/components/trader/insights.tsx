@@ -285,14 +285,15 @@ function formatShare(a: number, b: number): string {
 const HORIZONS = ["5m", "15m", "30m", "close"];
 
 export function PerformanceChart({ list }: { list: TraderPerformanceRow[] }) {
-  const byHorizon = new Map(list.map((r) => [r.horizon, r]));
-  const rows = [...HORIZONS.filter((h) => byHorizon.has(h)), ...list.map((r) => r.horizon).filter((h) => !HORIZONS.includes(h))].map(
+  // 규칙대로(rule)는 비용 뒤 값이라 비용 전 막대와 섞지 않는다 (표에서 본다)
+  const byHorizon = new Map(list.filter((r) => r.horizon !== "rule").map((r) => [r.horizon, r]));
+  const rows = [...HORIZONS.filter((h) => byHorizon.has(h)), ...[...byHorizon.keys()].filter((h) => !HORIZONS.includes(h))].map(
     (h) => byHorizon.get(h)!
   );
   return (
     <div className="space-y-6">
       <div>
-        <p className="mb-5 text-[11px] text-fg-muted">기간별 평균 수익률 (신호 방향 기준)</p>
+        <p className="mb-5 text-[11px] text-fg-muted">기간별 평균 수익률 (신호 방향 기준, 비용 전)</p>
         <SignedBars
           title="기간별 평균 수익률"
           items={rows.map((r) => ({

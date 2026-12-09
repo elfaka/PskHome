@@ -18,7 +18,10 @@ const accountReady = vi.hoisted(async () => {
 
 const calls = vi.hoisted(() => ({ list: [] as unknown[][] }));
 
-vi.mock("./traderDashboard.service.js", () => ({
+vi.mock("./traderDashboard.service.js", async () => ({
+  // 기간 검사는 진짜 함수로 (DB 는 부르지 않는다)
+  parsePerformanceDays: (await vi.importActual<typeof import("./traderDashboard.service.js")>("./traderDashboard.service.js"))
+    .parsePerformanceDays,
   clampLimit: (raw: unknown, fallback = 50) => {
     const n = Number(raw);
     return Number.isInteger(n) && n >= 1 ? Math.min(n, 200) : fallback;
@@ -36,7 +39,10 @@ vi.mock("./traderDashboard.service.js", () => ({
     calls.list.push(["decisions", limit, opts]);
     return [];
   },
-  getPerformance: async () => [],
+  getPerformance: async (days: unknown) => {
+    calls.list.push(["performance", days]);
+    return [];
+  },
 }));
 
 await accountReady;
@@ -79,6 +85,24 @@ describe("trader dashboard routes", () => {
       ["orders", "paper-default", 200],
       ["decisions", 50, { strategy: "intraday_score", signalsOnly: true }],
       ["decisions", 50, { strategy: undefined, signalsOnly: false }],
+    ]);
+  });
+
+  it("accepts only 5 / 20 / no days for signal performance", async () => {
+    calls.list = [];
+    const agent = await loggedIn();
+    expect((await agent.get("/api/trader/performance")).status).toBe(200);
+    expect((await agent.get("/api/trader/performance?days=5")).status).toBe(200);
+    expect((await agent.get("/api/trader/performance?days=20")).status).toBe(200);
+    for (const bad of ["7", "abc", "5.0", "-5"]) {
+      const res = await agent.get(`/api/trader/performance?days=${bad}`);
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe("BAD_REQUEST");
+    }
+    expect(calls.list).toEqual([
+      ["performance", "all"],
+      ["performance", 5],
+      ["performance", 20],
     ]);
   });
 

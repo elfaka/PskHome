@@ -233,6 +233,12 @@ Google Cloud Console 의 "승인된 리디렉션 URI" 와 묶여 있어서 마�
   - 비율(누적 수익률·손실 한도 사용률·비중·MDD)도 SQL DECIMAL 로 나눈다 (`ratios()`)
   - 금액 계산(평가금액·손익)은 SQL DECIMAL 로 하고 **문자열**로 내려보낸다. JS number 로 바꾸지 않는다
   - DATETIME 은 엔진이 UTC 로 저장한다 → `utcIso()` 로 `...Z` 문자열
+  - **신호 성과** `performance?days=5|20`(없으면 전체, 그 밖은 400): 전략 × 신호 × 기간(5m·15m·30m·close·rule) 줄마다 건수·평균·승률·최대 유리/불리에 더해
+    `costPct`(왕복 비용 = 매수·매도 수수료 + 매도 세금 + 슬리피지 bps × 2 / 10000, `settings_effective` 현재값) · `netAvgReturnPct`·`netWinRate`(비용 뒤) ·
+    `stdevPct`·`worstPct`·`tStat`(평균 / (표준편차/√n), 2건 미만·표준편차 0 이면 null) · `baselinePct`·`baselineCount`·`edgePct`(평균 − 기준선) 를 준다. 모두 문자열.
+    매수 5분~장마감만 비용을 뺀다. **rule(규칙대로 거래했다면)은 엔진이 이미 비용을 뺀 값이라 다시 빼지 않는다.** 매도·청산은 "판 뒤 피한 손실"이라 net 이 null (t값은 그대로 평균).
+    기준선 = 그 전략이 매수 신호를 낸 종목·KST 거래일의 모든 1분봉(`bars` interval_s=60)에서 샀다면 N분 뒤(같은 날 봉이 있을 때만)·그날 마지막 봉 종가까지의 평균 수익률 (매수 5분~장마감만).
+    기간은 signal_performance 에 있는 최근 N 개 KST 거래일(`DATE(signal_ts + INTERVAL 9 HOUR)`). 한 번의 `WITH … SELECT` 로 계산하고 기간별로 60초 캐시한다 (`TtlCache`)
   - 엔진 DB 스키마(`trader/migrations`)나 판단 기록(`inputs` JSON)이 바뀌면 `traderDashboard`·`traderStatus`·`traderCharts` 서비스를 함께 고친다
 
 ## 데이터베이스

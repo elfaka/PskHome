@@ -1,5 +1,7 @@
+import { TtlCache } from "../../lib/ttlCache.js";
 import { traderQuery, utcIso } from "./traderDb.js";
 import type {
+  PerformanceDays,
   TraderDecision,
   TraderFill,
   TraderOrder,
@@ -313,18 +315,138 @@ export async function listDecisions(
   });
 }
 
-export async function getPerformance(): Promise<TraderPerformanceRow[]> {
+// ── 신호 성과 ────────────────────────────────────────────────────────────────
+
+/** 기준선을 분 단위로 구하는 기간 (장마감은 그날 마지막 봉, rule 은 기준선 없음) */
+const BASELINE_MINUTES: [string, number][] = [
+  ["5m", 5],
+  ["15m", 15],
+  ["30m", 30],
+];
+
+/** ?days= → 5 · 20 · 전체("all", 값 없음). 그 밖은 null (400) */
+export function parsePerformanceDays(v: unknown): PerformanceDays | null {
+  if (v == null || v === "") return "all";
+  if (v === "5") return 5;
+  if (v === "20") return 20;
+  return null;
+}
+
+const DECIMAL_TEXT = /^\d+(\.\d+)?$/;
+/** settings_effective 값 → SQL 파라미터 (숫자 형식이 아니면 null → 비용 null) */
+const rate = (v: string | null | undefined): string | null => (v != null && DECIMAL_TEXT.test(v.trim()) ? v.trim() : null);
+
+/**
+ * 1분봉 기준선 CTE — 그 전략이 매수 신호를 낸 종목·KST 거래일(`sig_days`)의 1분봉마다 "여기서 샀다면"의 수익률.
+ * b0 = 그날 아무 1분봉, b1 = 같은 날 b0 + N분 봉(없으면 빠진다) / 장마감은 그날 마지막 봉(b0 가 마지막 봉이면 빠진다).
+ * 수익률 = b1 종가 / b0 종가 − 1. 봉은 start_ts 범위로 거른다 (PK(symbol, interval_s, start_ts) 를 탄다).
+ */
+const BASELINE_CTES = `
+  bd AS (SELECT DISTINCT symbol, kd FROM sig_days),
+  b AS (
+    SELECT x.symbol, x.kd, bars.start_ts, bars.close
+      FROM bd x
+      JOIN bars ON bars.symbol = x.symbol AND bars.interval_s = 60
+               AND bars.start_ts >= x.kd - INTERVAL 9 HOUR AND bars.start_ts < x.kd + INTERVAL 15 HOUR
+     WHERE bars.close > 0
+  ),
+  last_bar AS (SELECT symbol, kd, MAX(start_ts) AS last_ts FROM b GROUP BY symbol, kd),
+  r AS (
+${BASELINE_MINUTES.map(
+  ([h, m]) => `    SELECT '${h}' AS horizon, b0.symbol, b0.kd, b1.close / b0.close - 1 AS ret
+      FROM b b0 JOIN b b1 ON b1.symbol = b0.symbol AND b1.kd = b0.kd AND b1.start_ts = b0.start_ts + INTERVAL ${m} MINUTE`
+).join("\n    UNION ALL\n")}
+    UNION ALL
+    SELECT 'close' AS horizon, b0.symbol, b0.kd, l.close / b0.close - 1 AS ret
+      FROM b b0
+      JOIN last_bar m ON m.symbol = b0.symbol AND m.kd = b0.kd AND b0.start_ts < m.last_ts
+      JOIN b l ON l.symbol = m.symbol AND l.kd = m.kd AND l.start_ts = m.last_ts
+  ),
+  base AS (
+    SELECT s.strategy_id, r.horizon, AVG(r.ret) AS baseline, COUNT(*) AS cnt
+      FROM sig_days s JOIN r ON r.symbol = s.symbol AND r.kd = s.kd
+     GROUP BY s.strategy_id, r.horizon
+  )`;
+
+/** 매수 = 비용 뒤 평균 (rule 은 엔진이 이미 비용을 뺐다), 매도·청산 = null */
+const NET_AVG = "CASE WHEN g.action = 'BUY' THEN CASE WHEN g.horizon = 'rule' THEN g.avg_ret ELSE g.avg_ret - c.cost END END";
+
+/** 대시보드가 60초마다 부른다 — 기간별로 60초 캐시 (기준선이 1분봉을 훑는다) */
+const performanceCache = new TtlCache<TraderPerformanceRow[]>(60_000);
+
+/** 테스트용 */
+export function clearPerformanceCache(): void {
+  performanceCache.clear();
+}
+
+/**
+ * 신호 성과 — 전략 × 신호 × 기간(5m·15m·30m·close·rule)별.
+ * - 매수 5분~장마감: 왕복 비용(settings_effective: 매수·매도 수수료 + 매도 세금 + 슬리피지 × 2)을 뺀 평균·승률, 1분봉 기준선 대비
+ * - 매수 rule(규칙대로): 엔진이 이미 비용을 뺀 순수익 → 다시 빼지 않는다
+ * - 매도·청산: "판 뒤 피한 손실"이라 비용을 빼지 않는다 (net = null, t값은 그대로 평균으로)
+ * 기간: 신호의 KST 거래일이 signal_performance 에 있는 최근 N 거래일 안. 모든 계산은 SQL DECIMAL
+ * (표준편차·t값의 제곱근만 DOUBLE 이라 DECIMAL 로 되돌린다).
+ */
+export async function getPerformance(days: PerformanceDays = "all"): Promise<TraderPerformanceRow[]> {
+  return performanceCache.get(String(days), () => loadPerformance(days));
+}
+
+async function loadPerformance(days: PerformanceDays): Promise<TraderPerformanceRow[]> {
+  const eff = await effectiveSettings();
+  const costParams = [eff.commission_rate_buy, eff.commission_rate_sell, eff.sell_tax_rate, eff.slippage_bps].map(rate);
+  const period =
+    days === "all"
+      ? ""
+      : `
+  recent AS (
+    SELECT MIN(kd) AS since
+      FROM (SELECT DISTINCT DATE(signal_ts + INTERVAL 9 HOUR) AS kd FROM signal_performance ORDER BY kd DESC LIMIT ?) t
+  ),`;
+  const periodWhere = days === "all" ? "" : "WHERE DATE(p.signal_ts + INTERVAL 9 HOUR) >= (SELECT since FROM recent)";
   const rows = await traderQuery<Row>(
-    `SELECT d.strategy_id, d.action, p.horizon,
-            SUM(p.status = 'DONE') AS n,
-            AVG(CASE WHEN p.status = 'DONE' THEN p.return_pct END) AS avg_ret,
-            AVG(CASE WHEN p.status = 'DONE' THEN (p.return_pct > 0) END) AS win_rate,
-            AVG(CASE WHEN p.status = 'DONE' THEN p.mfe_pct END) AS avg_mfe,
-            AVG(CASE WHEN p.status = 'DONE' THEN p.mae_pct END) AS avg_mae,
-            SUM(p.status = 'PENDING') AS pending
-       FROM signal_performance p JOIN strategy_decisions d ON d.id = p.decision_id
-      GROUP BY d.strategy_id, d.action, p.horizon
-      ORDER BY d.strategy_id, d.action, FIELD(p.horizon, '5m', '15m', '30m', 'close')`
+    `WITH
+  c AS (
+    SELECT CAST(? AS DECIMAL(20,10)) + CAST(? AS DECIMAL(20,10)) + CAST(? AS DECIMAL(20,10))
+           + 2 * CAST(? AS DECIMAL(20,10)) / 10000 AS cost
+  ),${period}
+  sig AS (
+    SELECT d.strategy_id, d.action, p.symbol, p.horizon, p.status, p.return_pct, p.mfe_pct, p.mae_pct,
+           DATE(p.signal_ts + INTERVAL 9 HOUR) AS kd
+      FROM signal_performance p JOIN strategy_decisions d ON d.id = p.decision_id
+     ${periodWhere}
+  ),
+  g AS (
+    SELECT s.strategy_id, s.action, s.horizon,
+           SUM(s.status = 'DONE') AS n,
+           AVG(CASE WHEN s.status = 'DONE' THEN s.return_pct END) AS avg_ret,
+           AVG(CASE WHEN s.status = 'DONE' THEN (s.return_pct > 0) END) AS win_rate,
+           AVG(CASE WHEN s.status = 'DONE' THEN (s.return_pct > c.cost) END) AS win_after_cost,
+           AVG(CASE WHEN s.status = 'DONE' THEN s.mfe_pct END) AS avg_mfe,
+           AVG(CASE WHEN s.status = 'DONE' THEN s.mae_pct END) AS avg_mae,
+           CAST(STDDEV_SAMP(CASE WHEN s.status = 'DONE' THEN s.return_pct END) AS DECIMAL(20,8)) AS sd,
+           MIN(CASE WHEN s.status = 'DONE' THEN s.return_pct END) AS worst,
+           SUM(s.status = 'PENDING') AS pending
+      FROM sig s CROSS JOIN c
+     GROUP BY s.strategy_id, s.action, s.horizon
+  ),
+  sig_days AS (
+    SELECT DISTINCT strategy_id, symbol, kd FROM sig
+     WHERE action = 'BUY' AND horizon IN ('5m', '15m', '30m', 'close')
+  ),${BASELINE_CTES}
+SELECT g.strategy_id, g.action, g.horizon, g.n, g.avg_ret, g.win_rate, g.avg_mfe, g.avg_mae, g.pending, g.sd, g.worst,
+       CASE WHEN g.action = 'BUY' AND g.horizon <> 'rule' THEN c.cost END AS cost_pct,
+       ${NET_AVG} AS net_avg,
+       CASE WHEN g.action = 'BUY' THEN CASE WHEN g.horizon = 'rule' THEN g.win_rate ELSE g.win_after_cost END END AS net_win,
+       CASE WHEN g.n >= 2 AND g.sd > 0
+            THEN CAST((CASE WHEN g.action = 'BUY' THEN ${NET_AVG} ELSE g.avg_ret END) / (g.sd / SQRT(g.n)) AS DECIMAL(12,4))
+       END AS t_stat,
+       base.baseline, base.cnt AS baseline_n,
+       g.avg_ret - base.baseline AS edge
+  FROM g
+  CROSS JOIN c
+  LEFT JOIN base ON g.action = 'BUY' AND base.strategy_id = g.strategy_id AND base.horizon = g.horizon
+ ORDER BY g.strategy_id, g.action, FIELD(g.horizon, '5m', '15m', '30m', 'close', 'rule')`,
+    days === "all" ? costParams : [...costParams, days]
   );
   return rows.map((r) => ({
     strategyId: reqStr(r.strategy_id),
@@ -336,5 +458,14 @@ export async function getPerformance(): Promise<TraderPerformanceRow[]> {
     avgMfePct: str(r.avg_mfe),
     avgMaePct: str(r.avg_mae),
     pending: Number(r.pending ?? 0),
+    costPct: str(r.cost_pct),
+    netAvgReturnPct: str(r.net_avg),
+    netWinRate: str(r.net_win),
+    stdevPct: str(r.sd),
+    worstPct: str(r.worst),
+    tStat: str(r.t_stat),
+    baselinePct: str(r.baseline),
+    baselineCount: str(r.baseline_n),
+    edgePct: str(r.edge),
   }));
 }

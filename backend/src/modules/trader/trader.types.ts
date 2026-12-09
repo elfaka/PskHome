@@ -114,7 +114,28 @@ export interface TraderPerformanceRow {
   avgMfePct: Dec | null;
   avgMaePct: Dec | null;
   pending: number;
+  /** 왕복 비용 비율 (매수·매도 수수료 + 매도 세금 + 슬리피지 × 2, settings_effective). 매수 신호의 5분~장마감 행만, 없으면 null */
+  costPct: Dec | null;
+  /** 비용 뒤 평균 수익률. 매수 5분~장마감 = 평균 − 비용, 매수 규칙대로(rule) = 평균(이미 비용 뒤), 매도·청산 = null */
+  netAvgReturnPct: Dec | null;
+  /** 비용 뒤 승률. 매수 5분~장마감 = 수익률 > 비용 비율, 규칙대로 = 수익률 > 0, 매도·청산 = null */
+  netWinRate: Dec | null;
+  /** 수익률 표본 표준편차 (STDDEV_SAMP) */
+  stdevPct: Dec | null;
+  /** 가장 나빴던 수익률 */
+  worstPct: Dec | null;
+  /** t값 = 평균 / (표준편차 / √건수). 매수는 비용 뒤 평균, 매도·청산은 그대로 평균. 2건 미만·표준편차 0 이면 null */
+  tStat: Dec | null;
+  /** 기준선 — 같은 종목·같은 거래일의 아무 1분봉에서 샀을 때 같은 기간 평균 수익률 (매수 5분~장마감만) */
+  baselinePct: Dec | null;
+  /** 기준선에 들어간 1분봉 수 */
+  baselineCount: string | null;
+  /** 신호가 더한 가치 = 평균 수익률(비용 전) − 기준선 */
+  edgePct: Dec | null;
 }
+
+/** 신호 성과 기간: 최근 N 거래일(KST) 또는 전체 */
+export type PerformanceDays = 5 | 20 | "all";
 
 // ── 상태·전략·활동 (상단 상태 바, 전략 목록, 활동 로그) ────────────────────────
 

@@ -318,6 +318,15 @@ export const handlers = [
       {
         strategyId: "intraday_score", action: "BUY", horizon: "5m", count: 4,
         avgReturnPct: "0.001234", winRate: "0.75", avgMfePct: "0.004", avgMaePct: "-0.002", pending: 1,
+        costPct: "0.0031000000", netAvgReturnPct: "-0.0018660000", netWinRate: "0.25", stdevPct: "0.00300000",
+        worstPct: "-0.002500", tStat: "-1.2440", baselinePct: "0.000200000000", baselineCount: "1520", edgePct: "0.001034000000",
+      },
+      // 규칙대로 — 엔진이 이미 비용을 뺀 값 (총수익 칸은 비운다)
+      {
+        strategyId: "intraday_score", action: "BUY", horizon: "rule", count: 18,
+        avgReturnPct: "-0.0031000000", winRate: "0.3889", avgMfePct: null, avgMaePct: null, pending: 0,
+        costPct: null, netAvgReturnPct: "-0.0031000000", netWinRate: "0.3889", stdevPct: "0.01100000",
+        worstPct: "-0.021500", tStat: "-1.1957", baselinePct: null, baselineCount: null, edgePct: null,
       },
     ])
   ),

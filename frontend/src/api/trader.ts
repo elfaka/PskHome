@@ -141,7 +141,25 @@ export interface TraderPerformanceRow {
   avgMfePct: Dec | null;
   avgMaePct: Dec | null;
   pending: number;
+  /** 왕복 비용 비율 (매수 5분~장마감 행만) */
+  costPct?: Dec | null;
+  /** 비용 뒤 평균 — 매수 5분~장마감은 평균 − 비용, 규칙대로(rule)는 이미 비용 뒤, 매도·청산은 null */
+  netAvgReturnPct?: Dec | null;
+  /** 비용 뒤 승률 (매도·청산은 null) */
+  netWinRate?: Dec | null;
+  stdevPct?: Dec | null;
+  worstPct?: Dec | null;
+  /** 평균 / (표준편차 / √건수) — 매수는 비용 뒤 평균 기준 */
+  tStat?: Dec | null;
+  /** 같은 종목·거래일의 아무 1분봉에서 샀을 때 평균 (매수 5분~장마감만) */
+  baselinePct?: Dec | null;
+  baselineCount?: string | null;
+  /** 평균(비용 전) − 기준선 */
+  edgePct?: Dec | null;
 }
+
+/** 신호 성과 기간 — 전체 / 최근 20거래일 / 최근 5거래일 */
+export type PerformanceDays = "all" | 20 | 5;
 
 export async function getTraderSummary(): Promise<TraderSummary> {
   return (await api.get<TraderSummary>("/api/trader/summary")).data;
@@ -166,8 +184,9 @@ export async function getTraderDecisions(
   return (await api.get<TraderDecision[]>("/api/trader/decisions", { params })).data;
 }
 
-export async function getTraderPerformance(): Promise<TraderPerformanceRow[]> {
-  return (await api.get<TraderPerformanceRow[]>("/api/trader/performance")).data;
+export async function getTraderPerformance(days: PerformanceDays = "all"): Promise<TraderPerformanceRow[]> {
+  const params = days === "all" ? {} : { days };
+  return (await api.get<TraderPerformanceRow[]>("/api/trader/performance", { params })).data;
 }
 
 // ── 상태 · 전략 · 추이 · 활동 ────────────────────────────────────────────────

@@ -173,4 +173,7 @@ export function actorLabel(by: string | null | undefined): string | null {
   return by;
 }
 
-export const HORIZON_LABEL: Record<string, string> = { "5m": "5분 뒤", "15m": "15분 뒤", "30m": "30분 뒤", close: "장마감" };
+/** 신호 성과 기간. rule = 위험 관리 규칙대로 사고팔았다면 (엔진이 비용을 뺀 순수익) */
+export const HORIZON_LABEL: Record<string, string> = { "5m": "5분 뒤", "15m": "15분 뒤", "30m": "30분 뒤", close: "장마감", rule: "규칙대로" };
+/** 신호 성과 표의 기간 설명 (짧은 이름 아래) */
+export const HORIZON_NOTE: Record<string, string> = { rule: "ATR 손절·목표·15:15 청산, 비용 뒤" };
