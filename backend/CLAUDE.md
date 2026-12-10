@@ -220,6 +220,10 @@ Google Cloud Console 의 "승인된 리디렉션 URI" 와 묶여 있어서 마�
   장 구간 `marketPhase`: 09:00~15:20 정규장 · 15:20~15:30 마감 동시호가(체결이 없다) · 그 밖. 시세 끊김 경고(`QUOTE_STALE`)는 정규장에서만 낸다.
   `status.universe`: 엔진의 오늘 볼 종목(engine_state `universe` — 자동 선정 결과·제외 사유) + `watching`(지금 시세를 보는 종목, 목록 밖 보유 포함).
   운영 설정에 종목 선정(`universe_mode`·`universe_max_symbols`·`universe_pinned`)과 `risk_max_open_positions` 가 있다 — DB 설정에 없는 새 키는 엔진 적용값으로 채워 검증한다.
+  `status.voltarget`: 변동성 타깃 그림자 기록(engine_state `voltarget`, 엔진 `trader/src/trader/voltarget.py`, 평일 20:30 이후 하루 한 번) — 코스피200 ETF(069500) 비중·
+  조정 예정(`pending`)·조정 기록·일별 그림자 가치/단순 보유(`series`, 최근 400점)·구간 성과(`stats.reference` 참고 구간 / `live` 그림자 기록). 키는 camelCase 로 바꾸고 값은 문자열 그대로,
+  형식이 틀린 칸은 null·틀린 점은 뺀다(`volTargetState`). 시작일·`latest` 가 없으면 전체 null. 조정 결정은 위험 이벤트 `VOLTARGET_REBALANCE`(활동 로그 system·정보).
+  활동 로그 퍼센트는 `pctOf`(BigInt 문자열 연산)로 만든다 — `Number()` 로 반올림하지 않는다.
 - **그래프·지표 API** (`traderCharts.service.ts`, 조회만):
   `chart?symbol=&interval=60|300`(그 종목 봉이 있는 마지막 KST 거래일의 봉·VWAP/SMA20 선·체결·신호·보유 시 손절/목표가·최신 지표와 VWAP 괴리) ·
   `scores?symbol=`(점수 전략 합계·가격/맥락/이슈 점수 추이, 기준선, 최신 항목별 점수) ·

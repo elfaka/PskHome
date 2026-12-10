@@ -215,6 +215,68 @@ describe("TraderDashboard", () => {
     expect(within(list).getByRole("switch", { name: "이동평균 교차 끄기" })).toHaveAttribute("aria-checked", "true");
   });
 
+  it("shows the volatility target shadow record on the strategy tab", async () => {
+    const { user } = renderDashboard();
+    await openTab(user, "전략");
+    const vt = await screen.findByRole("region", { name: "변동성 타깃 (그림자)" });
+    expect(within(vt).getByText("코스피200 ETF(069500) · 주문하지 않는 기록")).toBeInTheDocument();
+    expect(within(vt).getByText(/비중 = 1년 평균 변동성 ÷ 최근 20일 변동성 \(50%~100%/)).toBeInTheDocument();
+    expect(within(vt).getByText(/10%p 넘게 달라질 때만/)).toBeInTheDocument();
+    // 핵심 숫자 — Decimal 문자열 그대로
+    expect(await within(vt).findByText("98.1%")).toBeInTheDocument(); // 지금 비중
+    expect(within(vt).getAllByText("82.5%").length).toBeGreaterThan(0); // 목표 비중
+    expect(within(vt).getByText("18.3%")).toBeInTheDocument(); // 20일 변동성
+    expect(within(vt).getByText("15.1%")).toBeInTheDocument(); // 1년 평균
+    expect(within(vt).getByText("다음 거래일 시가에 98.1% → 82.5% 조정 예정 (판단 2026-11-27)")).toBeInTheDocument();
+    // 그래프: 참고 구간 표시 + 범례 수익률
+    expect(within(vt).getByText("참고: 이미 본 기간")).toBeInTheDocument();
+    expect(within(vt).getByText(/참고: 이미 본 기간 \(그림자 시작 2026-11-27 전\)/)).toBeInTheDocument();
+    expect(within(vt).getAllByText("+8.12%").length).toBeGreaterThan(0);
+    expect(within(vt).getAllByText("+10.12%").length).toBeGreaterThan(0);
+    // 구간 표: 참고 / 그림자 기록 (아직 한 점뿐)
+    const ref = within(vt).getByRole("row", { name: /참고 \(이미 본 기간\)/ });
+    expect(within(ref).getByText("-9.10%")).toBeInTheDocument();
+    expect(within(ref).getByText("-15.00%")).toBeInTheDocument();
+    expect(within(ref).getByText("81.2%")).toBeInTheDocument();
+    expect(within(ref).getByText("7")).toBeInTheDocument();
+    expect(within(vt).getByRole("row", { name: /그림자 기록 쌓이는 중 \(1일째\)/ })).toBeInTheDocument();
+    // 최근 조정 (최신이 위)
+    const rows = within(vt).getAllByRole("row").filter((r) => /^2026-/.test(r.textContent ?? ""));
+    expect(rows[0]).toHaveTextContent("2026-11-27다음 거래일 시가 (예정)98.1% → 82.5%");
+    expect(rows[1]).toHaveTextContent("2026-06-052026-06-08100% → 70%");
+    expect(within(vt).getByText(/주 1회 판단이라 비교에 몇 달이 걸립니다/)).toBeInTheDocument();
+
+    // 짚으면 그날 값
+    const chart = within(vt).getByRole("img", { name: /그림자 계좌와 ETF 단순 보유 추이 5일/ });
+    chart.focus();
+    await user.keyboard("{ArrowRight}");
+    const tip = await within(vt).findByRole("status");
+    expect(tip).toHaveTextContent("2026-11-21 · 참고 구간");
+    expect(tip).toHaveTextContent("100%");
+  });
+
+  it("explains when the engine has not written the volatility target record yet", async () => {
+    server.use(http.get("/api/trader/status", () => HttpResponse.json({ ...mockTraderStatus, voltarget: null })));
+    const { user } = renderDashboard();
+    await openTab(user, "전략");
+    const vt = await screen.findByRole("region", { name: "변동성 타깃 (그림자)" });
+    expect(await within(vt).findByText("엔진이 평일 20:30 이후 첫 기록을 남기면 보입니다.")).toBeInTheDocument();
+    expect(within(vt).queryByText("참고: 이미 본 기간")).not.toBeInTheDocument();
+  });
+
+  it("says the shadow record has not started when no point is on or after the start day", async () => {
+    server.use(
+      http.get("/api/trader/status", () =>
+        HttpResponse.json({ ...mockTraderStatus, voltarget: { ...mockTraderStatus.voltarget, started: "2026-11-30", pending: null } })
+      )
+    );
+    const { user } = renderDashboard();
+    await openTab(user, "전략");
+    const vt = await screen.findByRole("region", { name: "변동성 타깃 (그림자)" });
+    expect(await within(vt).findByRole("row", { name: /그림자 기록 기록 시작 전/ })).toBeInTheDocument();
+    expect(within(vt).queryByText(/조정 예정/)).not.toBeInTheDocument();
+  });
+
   it("turns a strategy off without a code, and asks for the code to turn it back on", async () => {
     const sent: unknown[] = [];
     server.use(

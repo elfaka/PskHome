@@ -172,6 +172,32 @@ export const mockTraderStatus = {
     excluded: [{ symbol: "069500", name: "KODEX 200", reason: "주식 아님 (ETF)" }],
     watching: ["005930", "000660", "035420"],
   },
+  // 변동성 타깃 그림자 기록 — 그림자 시작 11-27(첫 실행일), 그 전은 참고 구간. 그림자 점이 하나라 live 는 아직 null
+  voltarget: {
+    symbol: "069500",
+    checked: "2026-11-27",
+    at: "2026-11-27T11:31:00.000Z",
+    started: "2026-11-27",
+    dataThrough: "2026-11-27",
+    rule: { volDays: 20, targetDays: 252, minWeight: "0.50", maxWeight: "1.00", band: "0.10", buyCost: "0.00065000", sellCost: "0.00065000" },
+    latest: { date: "2026-11-27", vol20: "0.183421", volStar: "0.151234", target: "0.8245", weight: "0.9810", weekEnd: true },
+    pending: { decided: "2026-11-27", before: "0.9810", target: "0.8245" },
+    rebalances: [
+      { decided: "2026-06-05", applied: "2026-06-08", before: "1.0000", target: "0.7000" },
+      { decided: "2026-11-27", applied: null, before: "0.9810", target: "0.8245" },
+    ],
+    series: [
+      { date: "2026-11-21", weight: "1.0000", value: "1.000000", hold: "1.000000" },
+      { date: "2026-11-24", weight: "1.0000", value: "1.010000", hold: "1.010000" },
+      { date: "2026-11-25", weight: "0.9900", value: "1.020000", hold: "1.021000" },
+      { date: "2026-11-26", weight: "0.9850", value: "1.015000", hold: "1.012000" },
+      { date: "2026-11-27", weight: "0.9810", value: "1.081234", hold: "1.101234" },
+    ],
+    stats: {
+      reference: { from: "2025-11-28", to: "2026-11-27", return: "0.081234", holdReturn: "0.101234", mdd: "-0.091000", holdMdd: "-0.150000", avgWeight: "0.8123", trades: 7 },
+      live: null,
+    },
+  },
   alerts: [],
 };
 

@@ -15,6 +15,7 @@ import SettingsPanel from "./SettingsPanel";
 import StatusBar from "./StatusBar";
 import { StepUpProvider } from "./stepUp";
 import { Section } from "./ui";
+import { VolTargetSection } from "./voltarget";
 
 /**
  * 자동매매 대시보드.
@@ -23,7 +24,7 @@ import { Section } from "./ui";
  *   상단 상태 바  실행/중지 · 모의 · 시세·DB 연결 · 마지막 갱신 · 긴급 정지/재개
  *   알림 줄      긴급 정지 · 엔진 응답 없음 · 장중 시세 끊김 · 설정 거부 · 하루 손실 한도 80%
  *   개요         총자산 · 오늘 손익 · 누적 수익률 · MDD · 추이 · 리스크 · 전략 · 최근 활동 · 보유 종목
- *   전략 / 보유·주문 / 판단·성과 / 활동 로그 / 설정
+ *   전략(+ 변동성 타깃 그림자 기록) / 보유·주문 / 판단·성과 / 활동 로그 / 설정
  *
  * 숫자는 Decimal 문자열 그대로 포맷한다. 상승 빨강 / 하락 파랑 (국내 관례).
  * 조작은 서버가 2단계 인증·출처를 확인한다. 화면은 결과만 보여준다.
@@ -197,9 +198,13 @@ export default function TraderDashboard({
               <OverviewPanel summary={s} status={status.data} strategies={strategies.data} activity={activity.data} onOpen={open} />
             )}
             {tab === "strategies" && (
-              <Section title="전략">
-                <StrategyList rows={strategies.data} status={status.data} onChanged={refreshAll} />
-              </Section>
+              <>
+                <Section title="전략">
+                  <StrategyList rows={strategies.data} status={status.data} onChanged={refreshAll} />
+                </Section>
+                {/* 상태를 받기 전(undefined)은 "불러오는 중", 받았는데 기록이 없으면(null) 빈 상태 */}
+                <VolTargetSection vt={status.data ? (status.data.voltarget ?? null) : undefined} />
+              </>
             )}
             {tab === "trades" && <TradesPanel summary={s} />}
             {tab === "decisions" && <DecisionsPanel />}

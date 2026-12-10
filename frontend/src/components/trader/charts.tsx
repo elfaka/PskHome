@@ -44,7 +44,7 @@ const hm = (iso: string | null | undefined) => (iso ? KST_HM.format(new Date(iso
 
 // ── 짚은 위치 (마우스·키보드) ──────────────────────────────────────────────────
 
-function useHoverIndex(n: number, W: number, P: number) {
+export function useHoverIndex(n: number, W: number, P: number) {
   const [i, setI] = useState<number | null>(null);
   const clamp = (v: number) => Math.max(0, Math.min(n - 1, v));
   const at = (ratio: number) => (n <= 1 ? 0 : clamp(Math.round(((ratio * W - P) * (n - 1)) / (W - 2 * P))));
@@ -218,7 +218,7 @@ function rsiZone(v: string | null): { text: string; tone: string } {
   return { text: v == null ? "데이터 대기" : "중립 (30~70)", tone: "text-fg" };
 }
 
-function Mini({ label, value, hint, tone }: { label: string; value: React.ReactNode; hint?: React.ReactNode; tone?: string }) {
+export function Mini({ label, value, hint, tone }: { label: string; value: React.ReactNode; hint?: React.ReactNode; tone?: string }) {
   return (
     <div className="min-w-0 rounded-control border border-line/70 bg-surface-2/50 px-3 py-2">
       <p className="truncate text-[11px] text-fg-muted">{label}</p>

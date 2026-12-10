@@ -198,7 +198,63 @@ export interface TraderStatus {
     excluded: { symbol: string; name: string | null; reason: string }[];
     watching: string[];
   } | null;
+  /** 변동성 타깃 그림자 기록 (engine_state `voltarget`, 평일 20:30 이후 하루 한 번). 없거나 형식이 깨졌으면 null */
+  voltarget: TraderVolTarget | null;
   alerts: TraderAlert[];
+}
+
+/** 변동성 타깃 구간 성과 (구간 첫날 종가 → 마지막 날 종가). 비율은 Decimal 문자열 */
+export interface TraderVolTargetStats {
+  from: string | null;
+  to: string | null;
+  /** 그림자 계좌 수익률 */
+  return: Dec | null;
+  /** ETF 단순 보유 수익률 */
+  holdReturn: Dec | null;
+  /** 그림자 계좌 최대 낙폭 (0 이하) */
+  mdd: Dec | null;
+  holdMdd: Dec | null;
+  avgWeight: Dec | null;
+  /** 구간 안에서 실제로 조정한 횟수 */
+  trades: number | null;
+}
+
+/**
+ * 3b 변동성 타깃 그림자 기록 — 코스피200 ETF 비중 = clip(σ* ÷ σ20, 50~100%), 주 1회, 10%p 넘게 달라질 때만 조정.
+ * 주문하지 않는다. 날짜는 'YYYY-MM-DD'(KST 거래일), 비율·가치는 Decimal 문자열.
+ */
+export interface TraderVolTarget {
+  symbol: string;
+  checked: string | null;
+  at: string | null;
+  /** 그림자 기록 시작일 (첫 실행일). 이전은 "참고: 이미 본 기간" */
+  started: string;
+  dataThrough: string | null;
+  rule: {
+    volDays: number | null;
+    targetDays: number | null;
+    minWeight: Dec | null;
+    maxWeight: Dec | null;
+    band: Dec | null;
+    buyCost: Dec | null;
+    sellCost: Dec | null;
+  };
+  latest: {
+    date: string | null;
+    /** 최근 20거래일 연환산 변동성 */
+    vol20: Dec | null;
+    /** 1년(252거래일) 평균 변동성 */
+    volStar: Dec | null;
+    target: Dec | null;
+    weight: Dec | null;
+    weekEnd: boolean;
+  };
+  /** 주말 판단, 다음 거래일 시가에 조정 예정 */
+  pending: { decided: string; before: Dec | null; target: Dec | null } | null;
+  rebalances: { decided: string; applied: string | null; before: Dec | null; target: Dec | null }[];
+  /** 일별 — value 그림자 계좌(시작 1), hold ETF 단순 보유(시작 1) */
+  series: { date: string; weight: Dec | null; value: Dec; hold: Dec }[];
+  stats: { reference: TraderVolTargetStats | null; live: TraderVolTargetStats | null };
 }
 
 export interface TraderEquityPoint {

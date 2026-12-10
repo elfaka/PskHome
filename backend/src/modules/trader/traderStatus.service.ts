@@ -6,6 +6,8 @@ import type {
   TraderSettingsState,
   TraderStatus,
   TraderStrategyRow,
+  TraderVolTarget,
+  TraderVolTargetStats,
 } from "./trader.types.js";
 
 /**
@@ -72,7 +74,7 @@ export function isMarketHours(now: Date): boolean {
 async function states(): Promise<Map<string, { value: Json | null; updatedAt: string | null; updatedBy: string | null }>> {
   const rows = await traderQuery<Row>(
     "SELECT `key`, `value`, updated_at, updated_by FROM engine_state WHERE `key` IN " +
-      "('heartbeat', 'killswitch', 'strategy_switches', 'settings', 'settings_effective', 'universe')"
+      "('heartbeat', 'killswitch', 'strategy_switches', 'settings', 'settings_effective', 'universe', 'voltarget')"
   );
   return new Map(
     rows.map((r) => [
@@ -132,6 +134,107 @@ function universeState(doc: Json | null, settings: TraderSettingsState | null): 
       reason: String(e.reason ?? ""),
     })),
     watching,
+  };
+}
+
+// ── 변동성 타깃 그림자 기록 (engine_state voltarget) ─────────────────────────────
+
+const DEC_RE = /^-?\d+(\.\d+)?$/;
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+/** 차트에 그리는 일별 점 상한 (엔진은 약 1년치를 준다) */
+export const VOLTARGET_SERIES_MAX = 400;
+/** 조정 기록 상한 (최근 것부터) */
+export const VOLTARGET_REBALANCES_MAX = 60;
+
+/** Decimal 문자열만 그대로 (숫자는 문자열로). 그 밖은 null */
+function dec(v: unknown): string | null {
+  if (typeof v === "number" && Number.isFinite(v)) {
+    const s = String(v);
+    return DEC_RE.test(s) ? s : null;
+  }
+  return typeof v === "string" && DEC_RE.test(v.trim()) ? v.trim() : null;
+}
+
+function day(v: unknown): string | null {
+  return typeof v === "string" && DATE_RE.test(v) ? v : null;
+}
+
+function int(v: unknown): number | null {
+  return typeof v === "number" && Number.isInteger(v) ? v : typeof v === "string" && /^\d+$/.test(v) ? Number(v) : null;
+}
+
+function obj(v: unknown): Json | null {
+  return v != null && typeof v === "object" && !Array.isArray(v) ? (v as Json) : null;
+}
+
+function volStats(v: unknown): TraderVolTargetStats | null {
+  const s = obj(v);
+  if (!s) return null;
+  return {
+    from: day(s.from),
+    to: day(s.to),
+    return: dec(s.return),
+    holdReturn: dec(s.hold_return),
+    mdd: dec(s.mdd),
+    holdMdd: dec(s.hold_mdd),
+    avgWeight: dec(s.avg_weight),
+    trades: int(s.trades),
+  };
+}
+
+/**
+ * 엔진 문서를 화면용으로 고른다 — 값은 문자열 그대로, 형식이 틀린 칸은 null, 틀린 점은 뺀다.
+ * 시작일·최신 값이 없으면(문서가 깨졌으면) 전체를 null 로 본다.
+ */
+export function volTargetState(doc: Json | null): TraderVolTarget | null {
+  const d = obj(doc);
+  if (!d) return null;
+  const started = day(d.started);
+  const latest = obj(d.latest);
+  if (!started || !latest) return null;
+  const rule = obj(d.rule) ?? {};
+  const pending = obj(d.pending);
+  const stats = obj(d.stats) ?? {};
+  const series = (Array.isArray(d.series) ? d.series : [])
+    .map(obj)
+    .filter((p): p is Json => p != null)
+    .map((p) => ({ date: day(p.date), weight: dec(p.weight), value: dec(p.value), hold: dec(p.hold) }))
+    .filter((p): p is TraderVolTarget["series"][number] => p.date != null && p.value != null && p.hold != null)
+    .slice(-VOLTARGET_SERIES_MAX);
+  const rebalances = (Array.isArray(d.rebalances) ? d.rebalances : [])
+    .map(obj)
+    .filter((r): r is Json => r != null)
+    .map((r) => ({ decided: day(r.decided), applied: day(r.applied), before: dec(r.before), target: dec(r.target) }))
+    .filter((r): r is TraderVolTarget["rebalances"][number] => r.decided != null)
+    .slice(-VOLTARGET_REBALANCES_MAX);
+  const decided = day(pending?.decided);
+  return {
+    symbol: typeof d.symbol === "string" && d.symbol ? d.symbol : "069500",
+    checked: day(d.checked),
+    at: iso(d.at),
+    started,
+    dataThrough: day(d.data_through),
+    rule: {
+      volDays: int(rule.vol_days),
+      targetDays: int(rule.target_days),
+      minWeight: dec(rule.min_weight),
+      maxWeight: dec(rule.max_weight),
+      band: dec(rule.band),
+      buyCost: dec(rule.buy_cost),
+      sellCost: dec(rule.sell_cost),
+    },
+    latest: {
+      date: day(latest.date),
+      vol20: dec(latest.vol20),
+      volStar: dec(latest.vol_star),
+      target: dec(latest.target),
+      weight: dec(latest.weight),
+      weekEnd: latest.week_end === true,
+    },
+    pending: pending && decided ? { decided, before: dec(pending.before), target: dec(pending.target) } : null,
+    rebalances,
+    series,
+    stats: { reference: volStats(stats.reference), live: volStats(stats.live) },
   };
 }
 
@@ -214,6 +317,7 @@ export async function getStatus(now = new Date()): Promise<TraderStatus> {
     ),
     settings,
     universe: universeState(st.get("universe")?.value ?? null, settings),
+    voltarget: volTargetState(st.get("voltarget")?.value ?? null),
     alerts,
   };
 }
@@ -323,8 +427,26 @@ const INFO_EVENTS = new Set([
   "SETTINGS_SEEDED",
   "UNIVERSE_SELECTED",
   "BREADTH_SIGNAL",
+  "VOLTARGET_REBALANCE",
   "RECOVERED",
 ]);
+
+/**
+ * 비율 Decimal 문자열 → 퍼센트 숫자 문자열 (BigInt 연산, 반올림은 0 에서 먼 쪽). 형식이 아니면 null.
+ * "0.183421" → "18.3", trim 이면 "0.8000" → "80" (끝의 0 을 지운다)
+ */
+export function pctOf(v: unknown, digits = 1, trim = false): string | null {
+  const s = dec(v);
+  const m = s == null ? null : /^(-?)(\d+)(?:\.(\d+))?$/.exec(s);
+  if (!m) return null;
+  const [, sign, whole, frac = ""] = m;
+  // 값 × 10^(digits+3) 를 버림 → 마지막 한 자리로 반올림 = 퍼센트 × 10^digits
+  const scaled = (BigInt(whole + frac.padEnd(digits + 3, "0").slice(0, digits + 3)) + 5n) / 10n;
+  const body = scaled.toString().padStart(digits + 1, "0");
+  let out = digits ? `${body.slice(0, -digits)}.${body.slice(-digits)}` : body;
+  if (trim && digits) out = out.replace(/\.?0+$/, "");
+  return `${sign && scaled !== 0n ? "-" : ""}${out}`;
+}
 
 /** "1234567.5000" → "1,234,567.5" (표시용, 문자열 연산) */
 export function groupNum(v: unknown): string {
@@ -409,13 +531,31 @@ export function describeEvent(kind: string, detail: Json | null): EventText {
     }
     case "BREADTH_SIGNAL": {
       // 엔진의 시장 폭 그림자 기록 — 주문과 무관 (과매도 비율이 기준 이상인 날)
-      const ratio = d.ratio == null ? null : String(d.ratio);
-      const pct = ratio && /^\d+(\.\d+)?$/.test(ratio) ? `${(Math.round(Number(ratio) * 1000) / 10).toString()}%` : "—";
+      const p = pctOf(d.ratio, 1, true);
+      const pct = p != null && !p.startsWith("-") ? `${p}%` : "—";
       return {
         ...base,
         category: "system",
         title: `시장 폭 신호 — 과매도 비율 ${pct}`,
         detail: `거래대금 상위 ${plain(d.total)}종목 중 RSI14 < 30 이 ${plain(d.oversold)}종목 (기준 ${plain(d.threshold) || "0.30"}). 기록만 하고 주문하지 않습니다`,
+        by: "engine",
+      };
+    }
+    case "VOLTARGET_REBALANCE": {
+      // 엔진의 변동성 타깃 그림자 기록 — 주말 판단, 다음 거래일 시가에 조정한 것으로 친다 (주문 없음)
+      const weight = (v: unknown) => {
+        const p = pctOf(v, 1, true);
+        return p == null ? "—" : `${p}%`;
+      };
+      const vol = (v: unknown) => {
+        const p = pctOf(v, 1);
+        return p == null ? "—" : `${p}%`;
+      };
+      return {
+        ...base,
+        category: "system",
+        title: "변동성 타깃 비중 조정 결정",
+        detail: `${weight(d.before)} → ${weight(d.target)} (다음 거래일 시가, 20일 변동성 ${vol(d.vol20)} · 1년 평균 ${vol(d.vol_star)})`,
         by: "engine",
       };
     }

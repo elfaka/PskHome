@@ -339,3 +339,136 @@ describe("today's symbols", () => {
     expect(items[0].detail).toContain("298종목 중 RSI14 < 30 이 102종목");
   });
 });
+
+// 엔진 trader/src/trader/voltarget.py build_doc 과 같은 형태
+const VOLTARGET_DOC = {
+  symbol: "069500",
+  checked: "2026-12-04",
+  at: "2026-12-04T20:31:00+09:00",
+  started: "2026-12-02",
+  data_through: "2026-12-04",
+  rule: { vol_days: 20, target_days: 252, min_weight: "0.50", max_weight: "1.00", band: "0.10", buy_cost: "0.00065000", sell_cost: "0.00065000" },
+  latest: { date: "2026-12-04", vol20: "0.183421", vol_star: "0.151234", target: "0.8245", weight: "0.9810", week_end: true },
+  pending: { decided: "2026-12-04", before: "0.9810", target: "0.8245" },
+  rebalances: [
+    { decided: "2026-06-05", applied: "2026-06-08", before: "1.0000", target: "0.7000" },
+    { decided: "2026-12-04", applied: null, before: "0.9810", target: "0.8245" },
+    { decided: "엉뚱한 값", applied: null, before: "1", target: "0.5" },
+  ],
+  series: [
+    { date: "2026-12-01", weight: "1.0000", value: "1.000000", hold: "1.000000" },
+    { date: "2026-12-02", weight: "0.9900", value: "0.990000", hold: "0.989000" },
+    { date: "2026-12-03", weight: "0.9810", value: "nan", hold: "0.979000" },
+    { date: "2026-12-04", weight: null, value: "1.001000", hold: "1.002000" },
+  ],
+  stats: {
+    reference: { from: "2025-12-05", to: "2026-12-02", return: "0.081234", hold_return: "0.101234", mdd: "-0.091000", hold_mdd: "-0.150000", avg_weight: "0.8123", trades: 7 },
+    live: null,
+  },
+};
+
+describe("volatility target shadow record", () => {
+  const withDoc = (doc: unknown) => {
+    db.answer = (sql) => (sql.includes("FROM engine_state") ? stateRows({ killswitch: { halted: false }, ...(doc === undefined ? {} : { voltarget: doc }) }) : []);
+  };
+
+  it("reads the voltarget engine_state key and keeps values as strings", async () => {
+    withDoc(VOLTARGET_DOC);
+    const s = await svc.getStatus(NOW);
+    expect(db.queries[0].sql).toContain("'voltarget'");
+    const v = s.voltarget!;
+    expect(v).toMatchObject({
+      symbol: "069500",
+      started: "2026-12-02",
+      dataThrough: "2026-12-04",
+      at: "2026-12-04T11:31:00.000Z",
+      rule: { volDays: 20, targetDays: 252, minWeight: "0.50", maxWeight: "1.00", band: "0.10", buyCost: "0.00065000" },
+      latest: { date: "2026-12-04", vol20: "0.183421", volStar: "0.151234", target: "0.8245", weight: "0.9810", weekEnd: true },
+      pending: { decided: "2026-12-04", before: "0.9810", target: "0.8245" },
+    });
+    // 날짜가 틀린 조정·가치가 깨진 점은 뺀다
+    expect(v.rebalances.map((r) => r.decided)).toEqual(["2026-06-05", "2026-12-04"]);
+    expect(v.series.map((p) => p.date)).toEqual(["2026-12-01", "2026-12-02", "2026-12-04"]);
+    expect(v.series[2]).toEqual({ date: "2026-12-04", weight: null, value: "1.001000", hold: "1.002000" });
+    expect(v.stats.reference).toEqual({
+      from: "2025-12-05",
+      to: "2026-12-02",
+      return: "0.081234",
+      holdReturn: "0.101234",
+      mdd: "-0.091000",
+      holdMdd: "-0.150000",
+      avgWeight: "0.8123",
+      trades: 7,
+    });
+    expect(v.stats.live).toBeNull();
+  });
+
+  it("is null when the engine has not written it yet or the document is garbled", async () => {
+    withDoc(undefined);
+    expect((await svc.getStatus(NOW)).voltarget).toBeNull();
+    for (const bad of [[1, 2], "문자열", { ...VOLTARGET_DOC, started: "어제" }, { ...VOLTARGET_DOC, latest: null }]) {
+      withDoc(bad);
+      expect((await svc.getStatus(NOW)).voltarget).toBeNull();
+    }
+    // 값 칸만 틀리면 그 칸만 null
+    withDoc({ ...VOLTARGET_DOC, latest: { ...VOLTARGET_DOC.latest, vol20: "abc", vol_star: null }, pending: { before: "1" }, series: "x", stats: 3 });
+    const v = (await svc.getStatus(NOW)).voltarget!;
+    expect(v.latest.vol20).toBeNull();
+    expect(v.latest.volStar).toBeNull();
+    expect(v.pending).toBeNull();
+    expect(v.series).toEqual([]);
+    expect(v.stats).toEqual({ reference: null, live: null });
+  });
+
+  it("caps the daily series to the most recent points", () => {
+    const series = Array.from({ length: svc.VOLTARGET_SERIES_MAX + 10 }, (_, i) => ({
+      date: `2026-01-${String((i % 28) + 1).padStart(2, "0")}`,
+      weight: "1",
+      value: "1",
+      hold: "1",
+    }));
+    expect(svc.volTargetState({ ...VOLTARGET_DOC, series })!.series).toHaveLength(svc.VOLTARGET_SERIES_MAX);
+  });
+
+  it("formats percentages from decimal strings without float drift", () => {
+    expect(svc.pctOf("0.183421")).toBe("18.3");
+    expect(svc.pctOf("0.15")).toBe("15.0");
+    expect(svc.pctOf("0.8000", 1, true)).toBe("80");
+    expect(svc.pctOf("0.6523", 1, true)).toBe("65.2");
+    expect(svc.pctOf("1.0000", 1, true)).toBe("100");
+    expect(svc.pctOf("0.00145", 1)).toBe("0.1"); // 0.145% → 반올림
+    expect(svc.pctOf("0.0005", 2)).toBe("0.05");
+    expect(svc.pctOf("-0.091000", 1)).toBe("-9.1");
+    expect(svc.pctOf("-0.0001", 1)).toBe("0.0");
+    expect(svc.pctOf("abc")).toBeNull();
+    expect(svc.pctOf(null)).toBeNull();
+  });
+
+  it("describes the rebalance decision in the activity log", async () => {
+    db.answer = (sql) =>
+      sql.includes("FROM risk_events")
+        ? [
+            {
+              id: 9,
+              ts: "2026-12-04 11:31:00.000000",
+              kind: "VOLTARGET_REBALANCE",
+              symbol: "069500",
+              detail: JSON.stringify({ decided: "2026-12-04", before: "0.8000", target: "0.6000", vol20: "0.183421", vol_star: "0.151234" }),
+            },
+          ]
+        : [];
+    const items = await svc.listActivity("paper-default", 10);
+    expect(items[0]).toMatchObject({
+      level: "info",
+      category: "system",
+      symbol: "069500",
+      by: "engine",
+      title: "변동성 타깃 비중 조정 결정",
+      detail: "80% → 60% (다음 거래일 시가, 20일 변동성 18.3% · 1년 평균 15.1%)",
+    });
+    // 1년 평균이 아직 없으면 —
+    expect(svc.describeEvent("VOLTARGET_REBALANCE", { before: "1.0000", target: "0.8245", vol20: "0.2", vol_star: null }).detail).toBe(
+      "100% → 82.5% (다음 거래일 시가, 20일 변동성 20.0% · 1년 평균 —)"
+    );
+  });
+});
