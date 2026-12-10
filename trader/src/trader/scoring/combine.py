@@ -9,11 +9,13 @@
 | 그 외 | WAIT | HOLD |
 
 데이터가 없는 항목은 0점이다 (있는 항목만으로 환산하지 않는다).
+예외: `rescale_unconfigured_issue` 면 이슈 공급부가 **없을 때(NOT_CONFIGURED)만** 이슈 만점을 빼고 100점으로 환산한다
+(합계 × 전체 만점 / (전체 만점 − 이슈 만점), 지금 90 → 100). 실패·지연(FAILED/STALE)은 환산하지 않는다.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from decimal import Decimal
 from typing import Literal
@@ -22,6 +24,7 @@ from trader.indicators import IndicatorSnapshot
 from trader.scoring.types import ComponentScore, IssueAssessment, IssueStatus
 
 Verdict = Literal["BUY", "WAIT", "HOLD", "EXIT"]
+SCORE_Q = Decimal("0.01")
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,6 +33,8 @@ class CombinationRule:
     watch_threshold: Decimal = Decimal(65)
     exit_threshold: Decimal = Decimal(30)
     min_volume_ratio: Decimal = Decimal("1.5")
+    # 이슈 공급부가 없을 때 만점을 100 으로 환산 (그림자 비교용, intraday_score_norm)
+    rescale_unconfigured_issue: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,6 +43,7 @@ class Combined:
     total: Decimal
     reason: str
     invalidation: tuple[str, ...] = ()
+    raw_total: Decimal | None = None  # 환산 전 합계 (환산했을 때만)
 
 
 def combine(
@@ -51,8 +57,34 @@ def combine(
     can_add: bool,
     now: datetime,
 ) -> Combined:
-    total = price.points + context.points + issue.points
+    raw = price.points + context.points + issue.points
+    scale = _scale(rule, price, context, issue)
+    total = raw if scale is None else (raw * scale).quantize(SCORE_Q)
+    result = _decide(rule, total, price, issue, indicators, holding=holding, can_add=can_add)
+    return result if scale is None else replace(result, raw_total=raw)
 
+
+def _scale(
+    rule: CombinationRule, price: ComponentScore, context: ComponentScore, issue: IssueAssessment
+) -> Decimal | None:
+    """환산 배율 (전체 만점 / 이슈 뺀 만점). 환산하지 않으면 None."""
+    if not rule.rescale_unconfigured_issue or issue.status is not IssueStatus.NOT_CONFIGURED:
+        return None
+    full = price.max_points + context.max_points + issue.max_points
+    rest = full - issue.max_points
+    return full / rest if rest > 0 else None
+
+
+def _decide(
+    rule: CombinationRule,
+    total: Decimal,
+    price: ComponentScore,
+    issue: IssueAssessment,
+    indicators: IndicatorSnapshot | None,
+    *,
+    holding: bool,
+    can_add: bool,
+) -> Combined:
     if issue.veto:
         why = f"이슈 거부권: {', '.join(issue.reasons) or '악재'}"
         return Combined("EXIT" if holding else "WAIT", total, why)

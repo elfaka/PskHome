@@ -1,6 +1,7 @@
 """신호 성과 평가 — 신호 이후 실제 가격 흐름을 기록해 신호가 쓸모 있었는지 사후에 본다.
 
-horizon: 5분·15분·30분 뒤, 그리고 그날 장 마감(session_close). 매수 신호는 "rule"(규칙대로 거래했다면, 아래)도.
+horizon: 5분·15분·30분 뒤, 그리고 그날 장 마감(session_close). 매수 신호는 "rule"(규칙대로 거래했다면, 아래)과
+"rule15m"(같은 평가, 손절·목표 폭만 15분봉 ATR)도.
 direction: BUY=+1 (오르면 좋음), SELL/EXIT=-1 (내리면 좋음 — 판 뒤에 떨어졌으면 잘 판 것).
 """
 
@@ -13,6 +14,8 @@ from typing import Any
 
 from trader.clock import KST, to_kst
 from trader.domain import Bar
+from trader.indicators import IndicatorBook
+from trader.marketdata.bars import bucket_start
 
 PCT = Decimal("0.000001")
 HORIZONS: tuple[tuple[str, timedelta], ...] = (
@@ -144,3 +147,60 @@ def evaluate_rule(
         "mfe_pct": (hi / entry - 1).quantize(PCT),
         "mae_pct": (lo / entry - 1).quantize(PCT),
     }
+
+
+# ── 규칙대로 (15분봉 ATR) — horizon = "rule15m" (보완 5번, 측정만) ─────────────
+#
+# "rule" 과 같은 평가인데 손절·목표 폭을 15분봉 ATR(14) 로 잡는다. 실제 위험 관리는 1분봉 ATR 그대로다.
+# 15분봉은 DB 1분봉을 유닉스 시각 기준 15분 구간(09:00 KST 정렬)으로 묶고, 신호 시각까지 끝난 구간만 쓴다.
+RULE_15M = "rule15m"
+RULE_HORIZONS: frozenset[str] = frozenset({RULE, RULE_15M})
+ATR15_INTERVAL_S = 900
+ATR15_BUCKETS = 40  # Wilder 시드 14개 + 다듬기 — 같은 1분봉이면 같은 값 (재시작·채우기에서도)
+ATR15_SOURCE_BARS = (ATR15_BUCKETS + 1) * 15  # 1분봉 기준 읽을 개수 (맨 앞 잘린 구간은 버려진다)
+
+
+def resample(bars: list[Bar], interval_s: int, until: datetime) -> list[Bar]:
+    """작은 봉(오래된 순)을 interval_s 구간으로 묶는다. until 까지 끝난 구간만 (진행 중인 구간은 미래 정보라 뺀다)."""
+    out: list[Bar] = []
+    for b in bars:
+        start = bucket_start(b.start_ts, interval_s)
+        if start + timedelta(seconds=interval_s) > until:
+            continue
+        last = out[-1] if out else None
+        if last is not None and last.start_ts == start:
+            out[-1] = Bar(
+                symbol=last.symbol,
+                interval_s=interval_s,
+                start_ts=start,
+                open=last.open,
+                high=max(last.high, b.high),
+                low=min(last.low, b.low),
+                close=b.close,
+                volume=last.volume + b.volume,
+            )
+        else:
+            out.append(
+                Bar(
+                    symbol=b.symbol,
+                    interval_s=interval_s,
+                    start_ts=start,
+                    open=b.open,
+                    high=b.high,
+                    low=b.low,
+                    close=b.close,
+                    volume=b.volume,
+                )
+            )
+    return out
+
+
+def atr_15m(bars: list[Bar], until: datetime) -> Decimal | None:
+    """1분봉(오래된 순)으로 until 시점의 15분봉 ATR(14, 엔진 지표와 같은 Wilder 계산). 구간이 모자라면 None."""
+    buckets = resample(bars, ATR15_INTERVAL_S, until)[-ATR15_BUCKETS:]
+    if len(buckets) < 15:
+        return None
+    book = IndicatorBook()
+    for b in buckets:
+        book.add(b)
+    return book.last.atr14 if book.last is not None else None

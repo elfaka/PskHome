@@ -186,7 +186,8 @@ async def test_heartbeat_reports_state(mysql_url: str, db_engine: Engine) -> Non
     eng._heartbeat()
     hb = state(db_engine, HEARTBEAT_KEY)
     assert hb["mode"] == "paper" and hb["db_ok"] is True and hb["halted"] is False
-    assert set(hb["strategies"]) == {"ma_cross", "intraday_score"}
+    assert set(hb["strategies"]) == {"ma_cross", "intraday_score", "intraday_score_norm"}
+    assert hb["strategies"]["intraday_score_norm"]["shadow"] is True
     assert hb["strategies"]["intraday_score"]["shadow"] is True
     assert "005930" in hb["last_quote_at"]
 

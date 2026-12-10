@@ -24,6 +24,7 @@ from trader.marketdata.stocksim_client import StockSimClient, dec, parse_ts
 from trader.marketdata.stocksim_feed import StockSimFeed
 from trader.marketdata.synthetic import SyntheticFeed
 from trader.risk.manager import RiskManager
+from trader.scoring.combine import CombinationRule
 from trader.storage.db import InstanceLock, create_db_engine
 from trader.storage.models import SCHEMA_REVISION
 from trader.storage.store import SqlTradingStore
@@ -87,6 +88,11 @@ def build_strategies(s: Settings) -> list[StrategySlot]:
     made: dict[str, Strategy] = {
         "ma_cross": MovingAverageCross(s.strategy_fast, s.strategy_slow, s.strategy_order_value),
         "intraday_score": IntradayScore(s.strategy_order_value),
+        "intraday_score_norm": IntradayScore(
+            s.strategy_order_value,
+            "intraday_score_norm",
+            rule=CombinationRule(rescale_unconfigured_issue=True),
+        ),
     }
     return [StrategySlot(made[name], shadow=name in s.shadow_strategies) for name in s.strategies]
 

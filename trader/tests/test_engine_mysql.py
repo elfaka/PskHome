@@ -162,6 +162,20 @@ async def test_full_day_paper_run_is_consistent(mysql_url: str, db_engine: Engin
         c.execute(text("DELETE FROM signal_performance WHERE horizon = 'rule'"))
     eng._backfill_rule_performance(days=3650)
     assert scalar(db_engine, "SELECT COUNT(*) FROM signal_performance WHERE horizon = 'rule'") > 0
+    # 15분봉 ATR 규칙 행 (보완 5번): 매수 신호에만, 손절 < 기준가 < 목표, 기동 때 채워도 같은 값 (신호 전 봉만 쓴다)
+    q15 = (
+        "SELECT p.decision_id, p.stop_price, p.take_price, d.action, p.ref_price FROM signal_performance p "
+        "JOIN strategy_decisions d ON d.id = p.decision_id WHERE p.horizon = 'rule15m' ORDER BY p.decision_id"
+    )
+    with db_engine.connect() as c:
+        live15 = c.execute(text(q15)).all()
+    assert len(live15) <= rules
+    assert all(r.action == "BUY" and r.stop_price < r.ref_price < r.take_price for r in live15)
+    with db_engine.begin() as c:
+        c.execute(text("DELETE FROM signal_performance WHERE horizon = 'rule15m'"))
+    eng._backfill_rule_performance(days=3650)
+    with db_engine.connect() as c:
+        assert c.execute(text(q15)).all() == live15
     # 전략 판단 + 규칙 청산(손절·목표가·장 마감) 판단
     assert scalar(db_engine, "SELECT COUNT(*) FROM strategy_decisions") == st["decisions"] + st["exits"]
     # 모든 주문은 승인된 판단과 연결된다

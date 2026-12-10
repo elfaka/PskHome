@@ -139,3 +139,83 @@ def test_engine_restores_shadow_positions_from_today_signals() -> None:
     eng.shadow_pos = {}
     eng._restore_shadow_positions()
     assert eng.shadow_pos == {("intraday_score", "005930"): Decimal(10)}
+
+
+# ── 100점 환산 (보완 4번, intraday_score_norm) ─────────────────────────────
+
+
+def _parts(price: int, context: int) -> tuple[ComponentScore, ComponentScore]:
+    return (
+        ComponentScore("price", (ScorePart("p", Decimal(price), Decimal(30), ""),), "rules", "v"),
+        ComponentScore("context", (ScorePart("c", Decimal(context), Decimal(60), ""),), "rules", "v"),
+    )
+
+
+def _combine(rule: object, price: int, context: int, issue: IssueAssessment, holding: bool = False) -> object:
+    from trader.scoring.combine import combine
+
+    p, c = _parts(price, context)
+    return combine(
+        rule,  # type: ignore[arg-type]
+        price=p,
+        context=c,
+        issue=issue,
+        indicators=strong_ind(),
+        holding=holding,
+        can_add=True,
+        now=T0,
+    )
+
+
+NONE = IssueAssessment(IssueStatus.NOT_CONFIGURED)
+
+
+def test_rescale_turns_90_point_scale_into_100_only_without_issue_supplier() -> None:
+    from trader.scoring.combine import CombinationRule
+
+    norm, base = CombinationRule(rescale_unconfigured_issue=True), CombinationRule()
+    r = _combine(norm, 24, 48, NONE)  # 72 / 90 → 80
+    assert r.total == Decimal("80.00") and r.raw_total == Decimal(72) and r.verdict == "BUY"  # type: ignore[attr-defined]
+    b = _combine(base, 24, 48, NONE)
+    assert b.total == Decimal(72) and b.raw_total is None and b.verdict == "WAIT"  # type: ignore[attr-defined]
+    # 이슈 공급부가 실패·지연이면 환산하지 않고 매수를 막는다
+    for status in (IssueStatus.STALE, IssueStatus.FAILED):
+        s = _combine(norm, 30, 60, IssueAssessment(status))
+        assert s.total == Decimal(90) and s.raw_total is None and s.verdict == "WAIT"  # type: ignore[attr-defined]
+    # 공급부가 정상이면 이미 100점 척도 — 환산하지 않는다
+    ok = _combine(norm, 24, 48, IssueAssessment(IssueStatus.OK, Decimal(5)))
+    assert ok.total == Decimal(77) and ok.raw_total is None  # type: ignore[attr-defined]
+
+
+def test_rescale_applies_to_exit_threshold_too() -> None:
+    from trader.scoring.combine import CombinationRule
+
+    norm = CombinationRule(rescale_unconfigured_issue=True)
+    assert _combine(norm, 9, 18, NONE, holding=True).verdict == "EXIT"  # type: ignore[attr-defined]  # 27 → 30.00
+    held = _combine(norm, 10, 18, NONE, holding=True)  # 28 → 31.11
+    assert held.verdict == "HOLD" and held.total == Decimal("31.11")  # type: ignore[attr-defined]
+    assert _combine(CombinationRule(), 10, 18, NONE, holding=True).verdict == "EXIT"  # type: ignore[attr-defined]
+
+
+def test_rescaled_strategy_records_raw_total() -> None:
+    from trader.scoring.combine import CombinationRule
+
+    norm = IntradayScore(
+        Decimal(1_000_000), "intraday_score_norm", rule=CombinationRule(rescale_unconfigured_issue=True)
+    )
+    d = run(norm)
+    assert d.inputs["rescale"]["scaled"] == d.score  # type: ignore[attr-defined]
+    assert d.inputs["rescale"]["raw"] < d.score  # type: ignore[attr-defined]
+    assert "rescale" not in run(IntradayScore(Decimal(1_000_000))).inputs  # type: ignore[attr-defined]
+
+
+def test_default_settings_run_rescaled_strategy_as_shadow() -> None:
+    from tests.conftest import make_settings
+    from trader.app import build_strategies
+
+    slots = {slot.strategy.id: slot for slot in build_strategies(make_settings())}
+    assert set(slots) == {"ma_cross", "intraday_score", "intraday_score_norm"}
+    assert slots["intraday_score_norm"].shadow and slots["intraday_score"].shadow
+    assert not slots["ma_cross"].shadow
+    norm = slots["intraday_score_norm"].strategy
+    assert norm.rule.rescale_unconfigured_issue  # type: ignore[attr-defined]

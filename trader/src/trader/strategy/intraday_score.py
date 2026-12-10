@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 from decimal import Decimal
+from typing import Any
 
 from trader.domain import Bar
 from trader.money import ZERO, floor_shares
@@ -67,7 +68,7 @@ class IntradayScore:
         )
 
         parts = {p.name: p for p in (*price.parts, *context.parts)}
-        inputs = {
+        inputs: dict[str, Any] = {
             "parts": {
                 **{
                     k: {"points": p.points, "max": p.max_points, "note": p.note, "available": p.available}
@@ -98,6 +99,9 @@ class IntradayScore:
             },
             "position": view.position_qty,
         }
+        if result.raw_total is not None:
+            # 100점 환산 전략: 환산 전 합계를 남긴다 (이슈 공급부 없음 → 이슈 만점을 빼고 환산)
+            inputs["rescale"] = {"raw": result.raw_total, "scaled": result.total}
         reasons = (
             *(f"{p.name}: {p.points}/{p.max_points} {p.note}" for p in parts.values()),
             f"news: {issue.points}/{issue.max_points} {'; '.join(issue.reasons) or issue.status.value}",

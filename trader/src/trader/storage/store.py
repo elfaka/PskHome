@@ -123,8 +123,9 @@ class TradingStore(Protocol):
         ref_price: Decimal,
         due_ts: datetime,
         levels: RuleLevels,
+        horizon: str = "rule",
     ) -> None: ...
-    def buy_signals_without_rule(self, since: datetime) -> list[dict[str, Any]]: ...
+    def buy_signals_without_rule(self, since: datetime, horizon: str = "rule") -> list[dict[str, Any]]: ...
     def due_performance(self, now: datetime) -> list[dict[str, Any]]: ...
     def complete_performance(self, perf_id: int, values: Mapping[str, Any], now: datetime) -> None: ...
     def bars_between(self, symbol: str, interval_s: int, start: datetime, end: datetime) -> list[Bar]: ...
@@ -646,13 +647,15 @@ class SqlTradingStore:
         ref_price: Decimal,
         due_ts: datetime,
         levels: RuleLevels,
+        horizon: str = "rule",
     ) -> None:
+        """규칙 평가 행 (horizon = "rule" 1분봉 ATR, "rule15m" 15분봉 ATR)."""
         with self._engine.begin() as c:
             c.execute(
                 insert(m.signal_performance).values(
                     decision_id=decision_id,
                     symbol=symbol,
-                    horizon="rule",
+                    horizon=horizon,
                     direction=1,
                     signal_ts=to_db(signal_ts),
                     ref_price=ref_price,
@@ -666,8 +669,8 @@ class SqlTradingStore:
                 )
             )
 
-    def buy_signals_without_rule(self, since: datetime) -> list[dict[str, Any]]:
-        """since 이후 매수 신호 중 "규칙대로" 평가 행이 없는 것 (5분 행의 신호 시각·기준가)."""
+    def buy_signals_without_rule(self, since: datetime, horizon: str = "rule") -> list[dict[str, Any]]:
+        """since 이후 매수 신호 중 그 규칙 평가 행(horizon)이 없는 것 (5분 행의 신호 시각·기준가)."""
         sp, sd = m.signal_performance, m.strategy_decisions
         rule = sp.alias("r")
         with self._engine.connect() as c:
@@ -680,7 +683,7 @@ class SqlTradingStore:
                         sp.c.horizon == "5m",
                         sp.c.signal_ts >= to_db(since),
                         ~select(rule.c.id)
-                        .where(and_(rule.c.decision_id == sp.c.decision_id, rule.c.horizon == "rule"))
+                        .where(and_(rule.c.decision_id == sp.c.decision_id, rule.c.horizon == horizon))
                         .exists(),
                     )
                 )

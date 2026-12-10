@@ -109,8 +109,13 @@ class Settings(BaseSettings):
 
     # ── 전략 ──────────────────────────────────────────────────────────────
     # 돌릴 전략과, 그중 주문하지 않고 신호·성과만 기록할 전략(그림자)
-    strategies: Annotated[list[str], NoDecode] = Field(default_factory=lambda: ["ma_cross", "intraday_score"])
-    shadow_strategies: Annotated[list[str], NoDecode] = Field(default_factory=lambda: ["intraday_score"])
+    # intraday_score_norm: 장중 점수를 이슈 공급부 없을 때 100점으로 환산한 비교용 그림자 (보완 4번)
+    strategies: Annotated[list[str], NoDecode] = Field(
+        default_factory=lambda: ["ma_cross", "intraday_score", "intraday_score_norm"]
+    )
+    shadow_strategies: Annotated[list[str], NoDecode] = Field(
+        default_factory=lambda: ["intraday_score", "intraday_score_norm"]
+    )
 
     # 이동평균 교차
     strategy_fast: int = Field(default=5, ge=1)
@@ -166,7 +171,7 @@ class Settings(BaseSettings):
             raise ValueError("csv 재생은 pace=fast 만 지원한다")
         if self.feed == "stocksim" and self.pace != "realtime":
             raise ValueError("feed=stocksim 은 pace=realtime 이어야 한다")
-        known = {"ma_cross", "intraday_score"}
+        known = {"ma_cross", "intraday_score", "intraday_score_norm"}
         if not self.strategies or set(self.strategies) - known:
             raise ValueError(f"strategies 는 {sorted(known)} 중에서 고른다")
         if set(self.shadow_strategies) - set(self.strategies):

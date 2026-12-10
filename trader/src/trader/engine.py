@@ -44,8 +44,13 @@ from trader.marketdata.bars import BarAggregator, BarUpdate, bucket_start
 from trader.marketdata.context import ContextProvider, NullContextProvider
 from trader.money import ZERO
 from trader.performance import (
+    ATR15_INTERVAL_S,
+    ATR15_SOURCE_BARS,
     RULE,
+    RULE_15M,
+    RULE_HORIZONS,
     RuleLevels,
+    atr_15m,
     direction_of,
     evaluate,
     evaluate_rule,
@@ -520,6 +525,7 @@ class Engine:
                 )
                 if d.action == "BUY":
                     self._insert_rule_performance(did, sym, bar_end, close, self._atr(sym))
+                    self._insert_rule15m_performance(did, sym, bar_end, close)
         except Exception as e:
             # 판단 기록이 없으면 주문하지 않는다
             self._db_failed("insert_decision", e)
@@ -705,7 +711,7 @@ class Engine:
                 bars = self.store.bars_between(
                     row["symbol"], self.cfg.bar_interval_s, row["signal_ts"], row["due_ts"]
                 )
-                if row["horizon"] == RULE:
+                if row["horizon"] in RULE_HORIZONS:
                     result = evaluate_rule(
                         row["stop_price"],
                         row["take_price"],
@@ -751,34 +757,65 @@ class Engine:
             return
         self.store.insert_rule_performance(did, sym, signal_ts, ref, due, levels)
 
-    def _backfill_rule_performance(self, days: int = 30) -> None:
-        """최근 매수 신호 중 "규칙대로" 행이 없는 것을 채운다 (이 기능 전 신호). ATR 은 신호 전 DB 1분봉으로, 비용·배수는 지금 설정.
+    def _atr_15m(self, sym: str, signal_ts: datetime) -> Decimal | None:
+        """신호 시각까지 끝난 15분 구간으로 만든 ATR (DB 1분봉). 봉 주기가 15분을 나누지 못하면 None."""
+        interval = self.cfg.bar_interval_s
+        if interval >= ATR15_INTERVAL_S or ATR15_INTERVAL_S % interval:
+            return None
+        need = ATR15_SOURCE_BARS * 60 // interval
+        return atr_15m(self.store.recent_bars(sym, interval, need, before=signal_ts), signal_ts)
 
-        측정용이라 실패해도 엔진은 계속 돈다.
-        """
+    def _insert_rule15m_performance(self, did: int, sym: str, signal_ts: datetime, ref: Decimal) -> None:
+        """15분봉 ATR 로 손절·목표를 잡은 "규칙대로" 행 (측정만 — 실패해도 판단·주문에 영향 없음)."""
         try:
-            rows = self.store.buy_signals_without_rule(self.clock.now() - timedelta(days=days))
-            added = 0
-            for r in rows:
-                book = IndicatorBook()
-                for b in self.store.recent_bars(
-                    r["symbol"], self.cfg.bar_interval_s, 60, before=r["signal_ts"]
-                ):
-                    book.add(b)
-                atr = book.last.atr14 if book.last is not None else None
-                levels = self._rule_levels(r["ref_price"], atr)
-                due = rule_due(r["signal_ts"], self.cfg.eod_exit, self.cfg.session_close)
-                if levels is not None and due is not None:
-                    self.store.insert_rule_performance(
-                        r["decision_id"], r["symbol"], r["signal_ts"], r["ref_price"], due, levels
-                    )
-                    added += 1
-            if rows:
-                log.warning(
-                    "rule performance backfilled", extra=log_fields(added=added, candidates=len(rows))
-                )
+            levels = self._rule_levels(ref, self._atr_15m(sym, signal_ts))
+            due = rule_due(signal_ts, self.cfg.eod_exit, self.cfg.session_close)
+            if levels is not None and due is not None:
+                self.store.insert_rule_performance(did, sym, signal_ts, ref, due, levels, RULE_15M)
         except Exception as e:
-            log.warning("rule performance backfill failed", extra=log_fields(err=str(e)[:200]))
+            log.warning("rule15m performance failed", extra=log_fields(symbol=sym, err=str(e)[:200]))
+
+    def _backfill_atr(self, horizon: str, symbol: str, signal_ts: datetime) -> Decimal | None:
+        if horizon == RULE_15M:
+            return self._atr_15m(symbol, signal_ts)
+        book = IndicatorBook()
+        for b in self.store.recent_bars(symbol, self.cfg.bar_interval_s, 60, before=signal_ts):
+            book.add(b)
+        return book.last.atr14 if book.last is not None else None
+
+    def _backfill_rule_performance(self, days: int = 30) -> None:
+        """최근 매수 신호 중 "규칙대로"(rule·rule15m) 행이 없는 것을 채운다 (그 기능 전 신호).
+        ATR 은 신호 전 DB 1분봉으로, 비용·배수는 지금 설정. 측정용이라 실패해도 엔진은 계속 돈다.
+        """
+        since = self.clock.now() - timedelta(days=days)
+        for horizon in (RULE, RULE_15M):
+            try:
+                rows = self.store.buy_signals_without_rule(since, horizon)
+                added = 0
+                for r in rows:
+                    atr = self._backfill_atr(horizon, r["symbol"], r["signal_ts"])
+                    levels = self._rule_levels(r["ref_price"], atr)
+                    due = rule_due(r["signal_ts"], self.cfg.eod_exit, self.cfg.session_close)
+                    if levels is not None and due is not None:
+                        self.store.insert_rule_performance(
+                            r["decision_id"],
+                            r["symbol"],
+                            r["signal_ts"],
+                            r["ref_price"],
+                            due,
+                            levels,
+                            horizon,
+                        )
+                        added += 1
+                if rows:
+                    log.warning(
+                        "rule performance backfilled",
+                        extra=log_fields(horizon=horizon, added=added, candidates=len(rows)),
+                    )
+            except Exception as e:
+                log.warning(
+                    "rule performance backfill failed", extra=log_fields(horizon=horizon, err=str(e)[:200])
+                )
 
     # ── 체결 ─────────────────────────────────────────────────────────────
 

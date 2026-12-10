@@ -192,3 +192,117 @@ def test_exit_when_holding_and_score_collapses() -> None:
     d = s.on_bar(bar(0, 70_000), holding, MarketView(now=T0, indicators=weak))
     assert d.action == "EXIT" and d.qty == Decimal(10)
     assert s.on_bar(bar(0, 70_000), FLAT, MarketView(now=T0, indicators=weak)).action == "WAIT"
+
+
+# ── 규칙대로 (15분봉 ATR, 보완 5번) ─────────────────────────────────────────
+
+
+def minute(i: int, o: int, h: int, lo: int, c: int, start: datetime = T0) -> Bar:
+    return Bar(
+        "005930",
+        60,
+        start + timedelta(minutes=i),
+        Decimal(o),
+        Decimal(h),
+        Decimal(lo),
+        Decimal(c),
+        Decimal(1),
+    )
+
+
+def test_resample_groups_15_minutes_from_0900_and_drops_unfinished_bucket() -> None:
+    from trader.performance import resample
+
+    open_kst = datetime(2026, 11, 26, 0, 0, tzinfo=UTC)  # KST 09:00
+    bars = [minute(i, 100 + i, 105 + i, 95 + i, 101 + i, open_kst) for i in range(20)]  # 09:00 ~ 09:19
+    out = resample(bars, 900, open_kst + timedelta(minutes=20))
+    assert len(out) == 1  # 09:15 구간은 아직 안 끝났다
+    b = out[0]
+    assert b.start_ts == open_kst and b.interval_s == 900
+    assert (b.open, b.high, b.low, b.close, b.volume) == (
+        Decimal(100),
+        Decimal(119),
+        Decimal(95),
+        Decimal(115),
+        Decimal(15),
+    )
+    # 구간이 끝나는 시각과 같으면 포함한다
+    assert len(resample(bars, 900, open_kst + timedelta(minutes=15))) == 1
+    assert resample(bars, 900, open_kst + timedelta(minutes=14)) == []
+
+
+def test_atr_15m_matches_indicator_book_on_15m_bars_and_ignores_future() -> None:
+    from trader.indicators import IndicatorBook
+    from trader.performance import atr_15m, resample
+
+    open_kst = datetime(2026, 11, 26, 0, 0, tzinfo=UTC)
+    bars = [
+        minute(i, 1000 + (i % 7), 1010 + (i % 11), 990 - (i % 5), 1000 + (i % 3), open_kst)
+        for i in range(300)
+    ]
+    until = open_kst + timedelta(minutes=300)
+    got = atr_15m(bars, until)
+    book = IndicatorBook()
+    for b in resample(bars, 900, until):
+        book.add(b)
+    assert got is not None and book.last is not None and got == book.last.atr14
+    # 신호 뒤 봉이 더 있어도 같은 값 (미래 정보 없음)
+    more = bars + [minute(300 + i, 2000, 3000, 500, 2000, open_kst) for i in range(30)]
+    assert atr_15m(more, until) == got
+    # 15분 구간이 15개보다 적으면 계산하지 않는다
+    assert atr_15m(bars[: 15 * 14], open_kst + timedelta(minutes=15 * 14)) is None
+
+
+def test_rule15m_row_uses_15m_atr_and_failure_does_not_propagate() -> None:
+    """엔진: 매수 신호의 rule15m 행은 15분봉 ATR 로 손절·목표를 잡고, 실패해도 예외를 내지 않는다."""
+    from types import SimpleNamespace
+
+    from trader.engine import Engine
+    from trader.performance import RULE_15M, atr_15m
+
+    open_kst = datetime(2026, 11, 26, 0, 0, tzinfo=UTC)
+    bars = [minute(i, 1000, 1010 + (i % 9), 990 - (i % 4), 1000, open_kst) for i in range(300)]
+    signal = open_kst + timedelta(minutes=300)
+
+    class Store:
+        def __init__(self) -> None:
+            self.rows: list[tuple[object, ...]] = []
+            self.fail = False
+
+        def recent_bars(
+            self, symbol: str, interval_s: int, limit: int, before: datetime | None = None
+        ) -> list[Bar]:
+            if self.fail:
+                raise RuntimeError("db down")
+            assert interval_s == 60 and before == signal and limit >= 15 * 41
+            return [b for b in bars if before is None or b.start_ts < before][-limit:]
+
+        def insert_rule_performance(self, *args: object) -> None:
+            self.rows.append(args)
+
+    eng = Engine.__new__(Engine)
+    eng.store = Store()  # type: ignore[assignment]
+    eng.cfg = SimpleNamespace(bar_interval_s=60, eod_exit=time(15, 15), session_close=time(15, 30))  # type: ignore[assignment]
+    eng.risk = SimpleNamespace(  # type: ignore[assignment]
+        limits=SimpleNamespace(
+            atr_stop_mult=Decimal("1.5"),
+            atr_take_mult=Decimal(3),
+            price_decimals=0,
+            commission_rate_buy=Decimal("0.00015"),
+            commission_rate_sell=Decimal("0.00015"),
+            sell_tax_rate=Decimal("0.0018"),
+            slippage_bps=Decimal(5),
+        )
+    )
+    eng._insert_rule15m_performance(7, "005930", signal, Decimal(1000))
+    assert len(eng.store.rows) == 1  # type: ignore[attr-defined]
+    did, sym, ts, ref, due, levels, horizon = eng.store.rows[0]  # type: ignore[attr-defined]
+    atr = atr_15m(bars, signal)
+    assert atr is not None
+    assert horizon == RULE_15M and did == 7 and ref == Decimal(1000) and sym == "005930" and ts == signal
+    assert due == datetime(2026, 11, 26, 6, 15, tzinfo=UTC)  # 장마감 청산 15:15 KST
+    assert levels.stop == (Decimal(1000) - atr * Decimal("1.5")).to_integral_value(rounding="ROUND_CEILING")  # type: ignore[attr-defined]
+    assert levels.take == (Decimal(1000) + atr * 3).to_integral_value(rounding="ROUND_FLOOR")  # type: ignore[attr-defined]
+    eng.store.fail = True  # type: ignore[attr-defined]
+    eng._insert_rule15m_performance(8, "005930", signal, Decimal(1000))  # 예외 없이 넘어간다
+    assert len(eng.store.rows) == 1  # type: ignore[attr-defined]

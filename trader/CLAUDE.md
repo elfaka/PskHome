@@ -19,9 +19,9 @@ trader/
 │   │   ├── stocksim_feed.py    # 실시세(체결·호가) 폴링 → Quote
 │   │   └── context.py          # 시장 맥락: 코스피·VIX·장중 수급·상하한가 (지연 데이터, 시각 포함)
 │   ├── indicators.py      # RSI·ATR·MACD·VWAP·SMA20·거래량 비율 (Decimal)
-│   ├── performance.py     # 신호 성과 평가 (5·15·30분·장마감) + 매수 신호 "규칙대로 거래했다면"(horizon rule: ATR 손절·목표·15:15 청산, 비용 차감)
+│   ├── performance.py     # 신호 성과 평가 (5·15·30분·장마감) + 매수 신호 "규칙대로 거래했다면"(horizon rule: ATR 손절·목표·15:15 청산, 비용 차감, rule15m: 같은 평가를 15분봉 ATR 로)
 │   ├── scoring/           # 점수 결합 구조 (아래 그림): price · context · issue · combine
-│   ├── strategy/          # Strategy 프로토콜(신호 5종), ma_cross(주문), intraday_score(그림자, scoring 조합)
+│   ├── strategy/          # Strategy 프로토콜(신호 5종), ma_cross(주문), intraday_score(그림자, scoring 조합), intraday_score_norm(그림자, 100점 환산)
 │   ├── risk/              # approval(승인 증표), manager, killswitch, health
 │   ├── execution/gateway.py  # 주문이 브로커로 가는 유일한 경로
 │   ├── storage/           # models(테이블), store(SqlTradingStore), db(엔진·인스턴스 락)
@@ -66,6 +66,10 @@ trader/
 뉴스·공시     → 이슈 점수 (IssueScorer: 지금 NoIssueScorer, 3단계 LLM)    10 ─┘
 ```
 
+- **100점 환산 비교 (2026-12-10, 보완 4번, 그림자 `intraday_score_norm`)**: 이슈 공급부가 없으면(NOT_CONFIGURED) 실제 만점이 90 이라
+  기준 80 이 의도보다 엄격하다. 이 전략은 `CombinationRule(rescale_unconfigured_issue=True)` 로 합계 × 100/90 을 같은 기준에 댄다
+  (FAILED·STALE 은 환산하지 않고 매수 금지, 다른 항목의 데이터 없음은 그대로 0점). 환산 전 합계는 판단 기록 `inputs.rescale`.
+  기존 `intraday_score` 는 그대로이고, 기본 설정(TRADER_STRATEGIES 를 비우면)에서 자동으로 켜진다. 신호 성과를 나란히 쌓아 비교한다.
 - 공급부는 `IntradayScore(price=..., issue=...)` 로 바꿔 끼운다. 판단 기록 `inputs.components` 에 출처·모델 버전·점수가 남는다.
 - 결합 규칙(`combine.py`): 이슈 **거부권** → 매수 금지 + 보유분 EXIT. 이슈 공급부 **실패·지연(FAILED/STALE)** → 신규 매수만 금지.
   가격 점수가 없거나 공급부가 예외를 내면 매수하지 않는다. 데이터 없는 항목은 0점.
@@ -154,7 +158,10 @@ trader/
 - `signal_performance` 에 매수·매도·청산 신호마다 5·15·30분·장마감 수익률(비용 전, 방향 반영)이 쌓인다. 주문 여부와 무관(그림자·거부 포함).
 - 매수 신호는 `rule` 행도 만든다: 신호 종가 기준 ATR 손절(올림)·목표(내림)를 위험 관리와 같은 계산으로 정해 두고(stop_price·take_price, 비용 비율 cost_buy_rate·cost_sell_rate·slippage_rate — 마이그레이션 0003),
   만기(장마감 청산 시각, 없으면 장 마감)에 다음 봉 시가+슬리피지 진입 → 손절·목표(한 봉에 둘 다면 손절, 시가 갭은 시가) 또는 만기 직전 종가 청산으로 평가한다. return_pct 는 **비용 뒤 순수익**. 전략의 매도 신호는 반영하지 않는다.
-- 신호 시점에 ATR 이 없으면 rule 행을 만들지 않는다. 엔진 기동 때 최근 30일 매수 신호 중 rule 행이 없는 것을 채운다(ATR 은 신호 전 DB 1분봉, 비용·배수는 지금 설정).
+- **rule15m (2026-12-10, 보완 5번, 측정만)**: 같은 평가인데 손절·목표 폭만 **15분봉 ATR(14)** 로 잡는다. 15분봉은 신호 전 DB 1분봉을
+  유닉스 시각 기준 15분 구간(09:00 KST 정렬)으로 묶고 신호 시각까지 끝난 구간만 쓴다(최근 40구간, 15구간 미만이면 행 없음).
+  재시작·채우기에서도 같은 값이 나온다. 계산·기록 실패는 경고 로그만(판단·주문과 무관). 실제 위험 관리는 1분봉 ATR 그대로다.
+- 신호 시점에 ATR 이 없으면 rule 행을 만들지 않는다. 엔진 기동 때 최근 30일 매수 신호 중 rule·rule15m 행이 없는 것을 채운다(ATR 은 신호 전 DB 1분봉, 비용·배수는 지금 설정).
 - 대시보드 "신호 성과"는 백엔드가 비용(지금 운영 설정)을 뺀 순수익·같은 종목·같은 날 아무 1분봉 기준선·t값·기간(전체/20/5거래일)을 계산해 보여 준다.
 
 ## 정리한 검증 코드 (2026-12-09 사용자 결정)
