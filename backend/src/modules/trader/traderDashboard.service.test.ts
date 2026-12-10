@@ -172,20 +172,21 @@ describe("trader dashboard service", () => {
       await svc.getPerformance();
       const { sql } = perfSql();
       // 순수익: 매수만, rule 은 그대로, 그 밖(매수 5분~장마감)은 − 비용. 매도·청산은 CASE 밖이라 NULL
-      const netAvg = "CASE WHEN g.action = 'BUY' THEN CASE WHEN g.horizon = 'rule' THEN g.avg_ret ELSE g.avg_ret - c.cost END END";
+      const netAvg =
+        "CASE WHEN g.action = 'BUY' THEN CASE WHEN g.horizon IN ('rule', 'rule15m') THEN g.avg_ret ELSE g.avg_ret - c.cost END END";
       expect(sql).toContain(`${netAvg} AS net_avg`);
       expect(sql).toContain(
-        "CASE WHEN g.action = 'BUY' THEN CASE WHEN g.horizon = 'rule' THEN g.win_rate ELSE g.win_after_cost END END AS net_win"
+        "CASE WHEN g.action = 'BUY' THEN CASE WHEN g.horizon IN ('rule', 'rule15m') THEN g.win_rate ELSE g.win_after_cost END END AS net_win"
       );
       expect(sql).toContain("AVG(CASE WHEN s.status = 'DONE' THEN (s.return_pct > c.cost) END) AS win_after_cost");
-      expect(sql).toContain("CASE WHEN g.action = 'BUY' AND g.horizon <> 'rule' THEN c.cost END AS cost_pct");
+      expect(sql).toContain("CASE WHEN g.action = 'BUY' AND g.horizon NOT IN ('rule', 'rule15m') THEN c.cost END AS cost_pct");
       // t값: 매수는 비용 뒤 평균, 매도·청산은 그대로 평균. 2건 이상·표준편차 > 0
       expect(sql).toContain(`CASE WHEN g.n >= 2 AND g.sd > 0`);
       expect(sql).toContain(`(CASE WHEN g.action = 'BUY' THEN ${netAvg} ELSE g.avg_ret END) / (g.sd / SQRT(g.n))`);
       expect(sql).toContain("STDDEV_SAMP(CASE WHEN s.status = 'DONE' THEN s.return_pct END)");
       expect(sql).toContain("MIN(CASE WHEN s.status = 'DONE' THEN s.return_pct END) AS worst");
       // rule 은 장마감 뒤
-      expect(sql).toContain("FIELD(g.horizon, '5m', '15m', '30m', 'close', 'rule')");
+      expect(sql).toContain("FIELD(g.horizon, '5m', '15m', '30m', 'close', 'rule', 'rule15m')");
     });
 
     it("maps the new fields as decimal strings (SELL rows keep null net)", async () => {

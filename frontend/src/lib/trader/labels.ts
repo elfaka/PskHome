@@ -31,6 +31,15 @@ export const STRATEGY_META: Record<string, StrategyMeta> = {
       "가격(기술 지표 30점)·맥락(수급 25·코스피 20·VIX 15)·이슈(뉴스·공시 10점)를 합쳐 100점 만점으로 매깁니다. " +
       "80점 이상이고 VWAP 위·거래량 1.5배 이상이면 매수, 30점 이하로 떨어지면 청산합니다. 65점 이상은 매수 관찰입니다.",
   },
+  intraday_score_norm: {
+    label: "장중 점수 (100점 환산)",
+    kind: "전략",
+    summary: "장중 점수와 같지만 뉴스 점수가 없을 때 90점 만점을 100점으로 환산한다 (비교용 그림자)",
+    description:
+      "뉴스·공시 점수 공급부가 아직 없어 장중 점수의 실제 만점은 90점이고, 80점 기준이 의도보다 엄격합니다. " +
+      "이 전략은 가격·맥락 점수 합계를 100/90 으로 환산해 같은 기준(80점 매수·30점 청산, VWAP 위·거래량 1.5배)을 적용합니다. " +
+      "주문하지 않고 신호 성과만 쌓아 기존 장중 점수와 비교합니다.",
+  },
   risk_exit: {
     label: "손절·목표가 청산",
     kind: "규칙",
@@ -174,6 +183,20 @@ export function actorLabel(by: string | null | undefined): string | null {
 }
 
 /** 신호 성과 기간. rule = 위험 관리 규칙대로 사고팔았다면 (엔진이 비용을 뺀 순수익) */
-export const HORIZON_LABEL: Record<string, string> = { "5m": "5분 뒤", "15m": "15분 뒤", "30m": "30분 뒤", close: "장마감", rule: "규칙대로" };
+export const HORIZON_LABEL: Record<string, string> = {
+  "5m": "5분 뒤",
+  "15m": "15분 뒤",
+  "30m": "30분 뒤",
+  close: "장마감",
+  rule: "규칙대로",
+  rule15m: "규칙대로 (15분봉)",
+};
 /** 신호 성과 표의 기간 설명 (짧은 이름 아래) */
-export const HORIZON_NOTE: Record<string, string> = { rule: "ATR 손절·목표·15:15 청산, 비용 뒤" };
+export const HORIZON_NOTE: Record<string, string> = {
+  rule: "1분봉 ATR 손절·목표·15:15 청산, 비용 뒤",
+  rule15m: "15분봉 ATR 손절·목표·15:15 청산, 비용 뒤 — 비교용",
+};
+/** 엔진이 비용을 뺀 "규칙대로" 행 — 비용 전 값과 섞지 않는다 */
+export function isRuleHorizon(h: string): boolean {
+  return h === "rule" || h === "rule15m";
+}

@@ -368,8 +368,11 @@ ${BASELINE_MINUTES.map(
      GROUP BY s.strategy_id, r.horizon
   )`;
 
-/** 매수 = 비용 뒤 평균 (rule 은 엔진이 이미 비용을 뺐다), 매도·청산 = null */
-const NET_AVG = "CASE WHEN g.action = 'BUY' THEN CASE WHEN g.horizon = 'rule' THEN g.avg_ret ELSE g.avg_ret - c.cost END END";
+/** 엔진이 비용을 이미 뺀 "규칙대로" 행 — rule(1분봉 ATR) · rule15m(15분봉 ATR, 측정만) */
+const RULE_HORIZONS = "('rule', 'rule15m')";
+
+/** 매수 = 비용 뒤 평균 (규칙대로 행은 엔진이 이미 비용을 뺐다), 매도·청산 = null */
+const NET_AVG = `CASE WHEN g.action = 'BUY' THEN CASE WHEN g.horizon IN ${RULE_HORIZONS} THEN g.avg_ret ELSE g.avg_ret - c.cost END END`;
 
 /** 대시보드가 60초마다 부른다 — 기간별로 60초 캐시 (기준선이 1분봉을 훑는다) */
 const performanceCache = new TtlCache<TraderPerformanceRow[]>(60_000);
@@ -380,9 +383,9 @@ export function clearPerformanceCache(): void {
 }
 
 /**
- * 신호 성과 — 전략 × 신호 × 기간(5m·15m·30m·close·rule)별.
+ * 신호 성과 — 전략 × 신호 × 기간(5m·15m·30m·close·rule·rule15m)별.
  * - 매수 5분~장마감: 왕복 비용(settings_effective: 매수·매도 수수료 + 매도 세금 + 슬리피지 × 2)을 뺀 평균·승률, 1분봉 기준선 대비
- * - 매수 rule(규칙대로): 엔진이 이미 비용을 뺀 순수익 → 다시 빼지 않는다
+ * - 매수 rule·rule15m(규칙대로, 1분봉·15분봉 ATR): 엔진이 이미 비용을 뺀 순수익 → 다시 빼지 않는다
  * - 매도·청산: "판 뒤 피한 손실"이라 비용을 빼지 않는다 (net = null, t값은 그대로 평균으로)
  * 기간: 신호의 KST 거래일이 signal_performance 에 있는 최근 N 거래일 안. 모든 계산은 SQL DECIMAL
  * (표준편차·t값의 제곱근만 DOUBLE 이라 DECIMAL 로 되돌린다).
@@ -434,9 +437,9 @@ async function loadPerformance(days: PerformanceDays): Promise<TraderPerformance
      WHERE action = 'BUY' AND horizon IN ('5m', '15m', '30m', 'close')
   ),${BASELINE_CTES}
 SELECT g.strategy_id, g.action, g.horizon, g.n, g.avg_ret, g.win_rate, g.avg_mfe, g.avg_mae, g.pending, g.sd, g.worst,
-       CASE WHEN g.action = 'BUY' AND g.horizon <> 'rule' THEN c.cost END AS cost_pct,
+       CASE WHEN g.action = 'BUY' AND g.horizon NOT IN ${RULE_HORIZONS} THEN c.cost END AS cost_pct,
        ${NET_AVG} AS net_avg,
-       CASE WHEN g.action = 'BUY' THEN CASE WHEN g.horizon = 'rule' THEN g.win_rate ELSE g.win_after_cost END END AS net_win,
+       CASE WHEN g.action = 'BUY' THEN CASE WHEN g.horizon IN ${RULE_HORIZONS} THEN g.win_rate ELSE g.win_after_cost END END AS net_win,
        CASE WHEN g.n >= 2 AND g.sd > 0
             THEN CAST((CASE WHEN g.action = 'BUY' THEN ${NET_AVG} ELSE g.avg_ret END) / (g.sd / SQRT(g.n)) AS DECIMAL(12,4))
        END AS t_stat,
@@ -445,7 +448,7 @@ SELECT g.strategy_id, g.action, g.horizon, g.n, g.avg_ret, g.win_rate, g.avg_mfe
   FROM g
   CROSS JOIN c
   LEFT JOIN base ON g.action = 'BUY' AND base.strategy_id = g.strategy_id AND base.horizon = g.horizon
- ORDER BY g.strategy_id, g.action, FIELD(g.horizon, '5m', '15m', '30m', 'close', 'rule')`,
+ ORDER BY g.strategy_id, g.action, FIELD(g.horizon, '5m', '15m', '30m', 'close', 'rule', 'rule15m')`,
     days === "all" ? costParams : [...costParams, days]
   );
   return rows.map((r) => ({

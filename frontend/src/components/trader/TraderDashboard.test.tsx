@@ -433,6 +433,12 @@ describe("TraderDashboard", () => {
             worstPct: "-0.0215", tStat: "-1.1957", baselinePct: null, baselineCount: null, edgePct: null,
           },
           {
+            strategyId: "intraday_score", action: "BUY", horizon: "rule15m", count: 17,
+            avgReturnPct: "0.0012", winRate: "0.4706", avgMfePct: null, avgMaePct: null, pending: 1,
+            costPct: null, netAvgReturnPct: "0.0012", netWinRate: "0.4706", stdevPct: "0.02",
+            worstPct: "-0.0301", tStat: "0.2474", baselinePct: null, baselineCount: null, edgePct: null,
+          },
+          {
             strategyId: "ma_cross", action: "SELL", horizon: "5m", count: 3,
             avgReturnPct: "0.0005", winRate: "0.6667", avgMfePct: "0.001", avgMaePct: "-0.001", pending: 0,
             costPct: null, netAvgReturnPct: null, netWinRate: null, stdevPct: "0.001",
@@ -448,8 +454,11 @@ describe("TraderDashboard", () => {
     // 매수 카드: 규칙대로 행이 있으면 그것으로 판정 (18건 → 표본 부족)
     expect(await within(perf).findByText("비용 뒤 평균 -0.31% · 18건 · t -1.2 — 표본 부족 (30건 미만)")).toBeInTheDocument();
     expect(within(perf).getByText("규칙대로 기준 ·", { exact: false })).toBeInTheDocument();
-    const ruleRow = within(perf).getByRole("row", { name: /^규칙대로/ });
-    expect(within(ruleRow).getByText("(ATR 손절·목표·15:15 청산, 비용 뒤)")).toBeInTheDocument();
+    const [ruleRow, rule15Row] = within(perf).getAllByRole("row", { name: /^규칙대로/ });
+    expect(within(ruleRow).getByText("(1분봉 ATR 손절·목표·15:15 청산, 비용 뒤)")).toBeInTheDocument();
+    // 15분봉 ATR 비교 행 — 같은 방식(비용 뒤, 총수익·기준선 칸 없음), 판정은 1분봉 규칙대로 기준 그대로
+    expect(within(rule15Row).getByText("규칙대로 (15분봉)")).toBeInTheDocument();
+    expect(within(rule15Row).getAllByRole("cell").map((c) => c.textContent)).toEqual(["17 +1", "—", "+0.12%", "—", "0.2", "47%", "-3.01%"]);
     // 규칙대로는 이미 비용 뒤 — 총수익 칸은 비우고 순수익 = 그 값
     expect(within(ruleRow).getAllByRole("cell").map((c) => c.textContent)).toEqual(["18", "—", "-0.31%", "—", "-1.2", "39%", "-2.15%"]);
     // 30분 뒤: 총수익·순수익(비용 뒤)·기준선 대비·t값·비용 뒤 승률·최악

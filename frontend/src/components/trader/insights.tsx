@@ -5,7 +5,7 @@ import { useState } from "react";
 import type { TraderActivity, TraderDecision, TraderPerformanceRow, TraderStats, TraderStrategyRow, TraderSummary } from "@/api/trader";
 import { cn } from "@/lib/cn";
 import { formatDec, formatRatioPct, sumDec } from "@/lib/trader/decimal";
-import { actionLabel, CATEGORY_LABEL, HORIZON_LABEL, RISK_RESULT, strategyLabel } from "@/lib/trader/labels";
+import { actionLabel, CATEGORY_LABEL, HORIZON_LABEL, isRuleHorizon, RISK_RESULT, strategyLabel } from "@/lib/trader/labels";
 
 import { useSymbolName } from "./names";
 import { Section, Signed } from "./ui";
@@ -286,7 +286,7 @@ const HORIZONS = ["5m", "15m", "30m", "close"];
 
 export function PerformanceChart({ list }: { list: TraderPerformanceRow[] }) {
   // 규칙대로(rule)는 비용 뒤 값이라 비용 전 막대와 섞지 않는다 (표에서 본다)
-  const byHorizon = new Map(list.filter((r) => r.horizon !== "rule").map((r) => [r.horizon, r]));
+  const byHorizon = new Map(list.filter((r) => !isRuleHorizon(r.horizon)).map((r) => [r.horizon, r]));
   const rows = [...HORIZONS.filter((h) => byHorizon.has(h)), ...[...byHorizon.keys()].filter((h) => !HORIZONS.includes(h))].map(
     (h) => byHorizon.get(h)!
   );

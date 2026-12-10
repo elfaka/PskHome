@@ -37,6 +37,7 @@ import {
   CATEGORY_LABEL,
   HORIZON_LABEL,
   HORIZON_NOTE,
+  isRuleHorizon,
   PART_LABEL,
   PART_ORDER,
   reasonKo,
@@ -792,7 +793,7 @@ function PerformanceTable({ list }: { list: TraderPerformanceRow[] }) {
         <tbody>
           {list.map((r) => {
             const done = r.count > 0;
-            const rule = r.horizon === "rule";
+            const rule = isRuleHorizon(r.horizon);
             return (
               <tr key={r.horizon} className="border-t border-line/60">
                 <th scope="row" className="py-1.5 text-left font-normal text-fg-muted">
@@ -852,6 +853,7 @@ function PerformanceSection() {
         </p>
         <p>
           <b className="font-medium text-fg">규칙대로</b>는 다음 봉 시가에 사서 위험 관리처럼 ATR 손절·목표, 15:15 청산을 따랐다면의 비용 뒤 수익입니다.
+          <b className="font-medium text-fg">규칙대로 (15분봉)</b>은 같은 평가를 손절·목표 폭만 15분봉 ATR 로 잡은 비교용입니다 (실제 위험 관리는 1분봉 ATR).
           매도·청산은 판 뒤 피한 손실이라 비용을 빼지 않습니다 (순수익·비용 뒤 승률 없음).
         </p>
       </div>
@@ -860,8 +862,8 @@ function PerformanceSection() {
       <div className="grid gap-4 lg:grid-cols-2 2xl:grid-cols-3">
         {[...groups.entries()].map(([key, list]) => {
           const [sid, action] = key.split("|");
-          const done = list.filter((r) => r.horizon !== "rule").reduce((a, r) => a + r.count, 0);
-          const pending = list.filter((r) => r.horizon !== "rule").reduce((a, r) => a + r.pending, 0);
+          const done = list.filter((r) => !isRuleHorizon(r.horizon)).reduce((a, r) => a + r.count, 0);
+          const pending = list.filter((r) => !isRuleHorizon(r.horizon)).reduce((a, r) => a + r.pending, 0);
           const verdict = action === "BUY" ? performanceVerdict(list) : null;
           return (
             <figure key={key} className="min-w-0 rounded-card border border-line bg-surface p-4">
