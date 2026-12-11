@@ -117,6 +117,44 @@ def cmd_status(s: BootSettings) -> int:
     return 0
 
 
+def cmd_collect_flows(args: argparse.Namespace, base_url: str) -> int:
+    from pathlib import Path
+
+    from trader.clock import KST
+    from trader.collect_flows import collect_flows
+    from trader.marketdata.stocksim_client import FLOW_KINDS, StockSimClient
+
+    symbols = [s.strip() for s in args.symbols.split(",") if s.strip()]
+    if not symbols:
+        from trader.swing.flows import ever_top
+
+        since = int((args.since or "2019-04-01").replace("-", ""))
+        symbols = ever_top(Path(args.daily), args.flows_top, since)
+        print(
+            f"{args.since or '2019-04-01'} 이후 월말 거래대금 상위 {args.flows_top} 에 든 종목 {len(symbols)}개"
+        )
+    if args.shard:
+        k, n = (int(x) for x in args.shard.split("/"))
+        symbols = [s for i, s in enumerate(symbols) if i % n == k - 1]
+        print(f"나눠 받기 {k}/{n}: {len(symbols)}종목")
+    kinds = tuple(k.strip() for k in args.flow_kinds.split(",") if k.strip())
+    if not kinds or any(k not in FLOW_KINDS for k in kinds):
+        print(f"--flow-kinds 는 {','.join(FLOW_KINDS)} 중에서")
+        return 2
+    results = asyncio.run(
+        collect_flows(
+            StockSimClient(base_url, timeout_s=30.0),
+            symbols=symbols,
+            kinds=kinds,
+            out_dir=Path(args.out or "data/flows"),
+            today=datetime.now(KST).date(),
+            max_pages=min(args.max_pages, 60),
+            pause_s=args.pause,
+        )
+    )
+    return 1 if any(r.stopped.startswith("error") for r in results) else 0
+
+
 def cmd_collect(args: argparse.Namespace) -> int:
     from pathlib import Path
 
@@ -124,6 +162,8 @@ def cmd_collect(args: argparse.Namespace) -> int:
     from trader.marketdata.stocksim_client import StockSimClient
 
     base_url = args.base_url or load_env_values().get("stocksim_base_url") or "https://elfaka.kr"
+    if args.kind == "flows":
+        return cmd_collect_flows(args, base_url)
     symbols = [s.strip() for s in args.symbols.split(",") if s.strip()]
     indexes = [s.strip().upper() for s in args.index.split(",") if s.strip()]
     since = date.fromisoformat(args.since) if args.since else None
@@ -357,7 +397,22 @@ def main(argv: list[str] | None = None) -> int:
         help="common = 상장 보통주 전체를 --symbols 에 더한다",
     )
     c.add_argument("--shard", default="", help="여러 개로 나눠 동시에 받을 때 k/n (예: 1/3)")
-    c.add_argument("--out", default="", help="저장 위치 (기본: 1m → data/minutes, 1d → data/daily)")
+    c.add_argument(
+        "--out", default="", help="저장 위치 (기본: 1m → data/minutes, 1d → data/daily, flows → data/flows)"
+    )
+    c.add_argument(
+        "--kind",
+        choices=("candles", "flows"),
+        default="candles",
+        help="flows = 투자자 동향·공매도 일별 과거 (일봉 팩터 검증용, 2019-04 부터)",
+    )
+    c.add_argument("--flow-kinds", default="investors,short-selling", help="flows 종류, 쉼표로")
+    c.add_argument(
+        "--daily", default="data/daily/stocks", help="flows 대상 종목을 고를 일봉 폴더 (--symbols 가 없을 때)"
+    )
+    c.add_argument(
+        "--flows-top", type=int, default=300, help="flows 대상: --since 이후 월말 거래대금 상위 N 에 든 종목"
+    )
     c.add_argument(
         "--base-url",
         default="",

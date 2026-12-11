@@ -32,7 +32,11 @@ ALLOWED_PATHS = (
     "/history/{symbol}",  # 학습·검증용 1분봉·일봉 과거 기록 (trader collect)
     "/market/{symbol}/history",  # 같은 용도의 지수(코스피·코스닥) 1분봉·일봉
     "/universe",  # 상장 종목 목록 — 스윙 검증 종목군 수집 (trader collect --universe common)
+    "/stocks/{symbol}/investors/history",  # 투자자 동향 일별 과거 — 일봉 팩터 검증 수집 (trader collect --kind flows)
+    "/stocks/{symbol}/short-selling/history",  # 공매도 일별 과거 — 같은 용도
 )
+FLOW_KINDS = ("investors", "short-selling")
+_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 HISTORY_INTERVALS = ("1m", "1d")
 
 _SYMBOL = re.compile(r"^[A-Za-z0-9]{1,12}$")
@@ -160,6 +164,24 @@ class StockSimClient:
         if not isinstance(candles, list):
             raise StockSimError("chart 응답 형식 오류")
         return candles
+
+    async def flow_history(
+        self, symbol: str, kind: str, until: str | None = None
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        """투자자 동향(kind=investors)·공매도(kind=short-selling) 일별 기록 한 페이지 (최대 100일, 오래된 것부터)와
+        더 과거 페이지의 until (YYYY-MM-DD). 값은 문자열 그대로."""
+        if not _SYMBOL.match(symbol):
+            raise StockSimError(f"종목 코드 형식 오류: {symbol!r}")
+        if kind not in FLOW_KINDS:
+            raise StockSimError(f"수급 종류 오류: {kind!r}")
+        if until is not None and not _DATE.match(until):
+            raise StockSimError(f"until 형식 오류: {until!r}")
+        data = await self._get(f"/stocks/{symbol}/{kind}/history", {"until": until} if until else None)
+        records = data.get("records") if isinstance(data, dict) else None
+        nxt = data.get("nextUntil") if isinstance(data, dict) else None
+        if not isinstance(records, list) or not (nxt is None or isinstance(nxt, str)):
+            raise StockSimError("flow history 응답 형식 오류")
+        return records, nxt
 
     async def history(
         self, symbol: str, before: str | None = None, *, index: bool = False, interval: str = "1m"
