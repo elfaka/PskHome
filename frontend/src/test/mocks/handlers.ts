@@ -367,6 +367,17 @@ export const handlers = [
   http.post("/api/trader/control/settings/revert", () => HttpResponse.json({ version: 3, restored: 1, values: {} })),
   http.post("/api/trader/auth/step-up", () => HttpResponse.json({ stepUpUntil: "2099-01-01T00:00:00.000Z" })),
   http.get("/api/trader/decisions", () => HttpResponse.json(mockTraderDecisions)),
+  http.get("/api/trader/costs", () =>
+    HttpResponse.json({
+      slippageBps: "10",
+      rows: [
+        {
+          strategyId: "ma_cross", signals: 12, withBook: 4, quoteOnly: 7, halfSpreadBp: "6.1234", sweepBp: "12.5000",
+          worstSweepBp: "21.0000", overSlippageRate: "0.2500", fullRate: "1.0000", level1Rate: "0.7500", avgAgeS: "0.812",
+        },
+      ],
+    })
+  ),
   http.get("/api/trader/performance", () =>
     HttpResponse.json([
       {

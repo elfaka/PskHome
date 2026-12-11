@@ -43,12 +43,16 @@ vi.mock("./traderDashboard.service.js", async () => ({
     calls.list.push(["performance", days]);
     return [];
   },
+  getCosts: async (days: unknown) => {
+    calls.list.push(["costs", days]);
+    return { slippageBps: "10", rows: [] };
+  },
 }));
 
 await accountReady;
 const { createApp } = await import("../../app.js");
 
-const ROUTES = ["/summary", "/orders", "/fills", "/decisions", "/performance"];
+const ROUTES = ["/summary", "/orders", "/fills", "/decisions", "/performance", "/costs"];
 
 async function loggedIn() {
   const agent = request.agent(createApp());
@@ -104,6 +108,16 @@ describe("trader dashboard routes", () => {
       ["performance", 5],
       ["performance", 20],
     ]);
+  });
+
+  it("accepts only 5 / 20 / no days for cost reality", async () => {
+    calls.list = [];
+    const agent = await loggedIn();
+    const ok = await agent.get("/api/trader/costs?days=20");
+    expect(ok.status).toBe(200);
+    expect(ok.body.slippageBps).toBe("10");
+    expect((await agent.get("/api/trader/costs?days=3")).status).toBe(400);
+    expect(calls.list).toEqual([["costs", 20]]);
   });
 
   it("no longer serves the removed endpoints", async () => {

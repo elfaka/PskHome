@@ -104,6 +104,8 @@ src/app/
   "자세히"로 점수 항목·이동평균·무효 조건. 신호 성과는 기간(전체·최근 20·5거래일, `?days=`) + 전략·신호별 카드: 매수는 규칙대로 행(1분봉·15분봉)마다, 없으면 30분 뒤로 한 줄 판정
   (미리 정한 기준 `performanceVerdict` — 30건·15거래일 미만 표본 부족 · 비용 뒤 마이너스 · 플러스지만 기준 미달(t<2) · 기준 통과(검토 대상), t 는 날짜 묶음 `dayTStat`),
   기간별 숫자 표(건수·거래일·총수익·순수익·기준선 대비·t값(날짜, 칸 제목에 신호 단위 t)·비용 뒤 승률·최악 — 규칙대로는 이미 비용 뒤라 총수익 칸이 빈다, 매도·청산은 비용 없음), 평균 수익률 막대·승률 링(짚으면 최대 유리/불리·건수).
+  그 아래 "비용 실측"(`measures.tsx` `CostSection`, 신호 성과와 같은 기간): 전략별 매수 신호 순간 실제 호가 비용(반 스프레드·호가 소진 평균/최악 bp, 설정보다 비싼 비율, 1호가로 체결 비율, 호가 나이)과
+  설정 슬리피지 비교. 설정보다 비싼 칸은 경고색. 호가 기록 전 신호는 "(+N)" — 체결 기록 호가로 스프레드만 계산한 수.
 - 개요의 "오늘의 종목"(`UniverseStrip`)은 `status.universe` — 종목을 누르면 종목 차트가 그 종목으로 바뀐다. 순매수 금액은 `shiftLeft` 로 억 단위(문자열 연산).
   차트 종목은 엔진이 지금 보는 종목(`universe.watching`)이고, 5개 이상이면 드롭다운이다.
 - 전략 탭 아래 "변동성 타깃 (그림자)"(`voltarget.tsx`)는 `status.voltarget` — 코스피200 ETF 비중 규칙 요약, 지금·목표 비중·20일/1년 평균 변동성·데이터 기준일,
@@ -284,7 +286,7 @@ export async function fetchData(id: number) {
 - `src/api/jsonPrettierApi.ts` — JSON 포맷 (`formatJson`)
 - `src/api/stockSim.ts` — 주식 모의투자 (검색·시세(`getQuotesWithChange` — 현재가+전일 대비 하나만 쓴다)·차트·호가·체결·개요·분석·수급·시장 지수·공포탐욕·포트폴리오·주문)
 - `src/api/trader.ts` — 자동매매 본인 로그인 (`getTraderMe`, `traderLogin`, `traderStepUp`, `traderLogout`),
-  대시보드 조회 (`getTraderSummary`, `getTraderStatus`, `getTraderEquity`, `getTraderStrategies`, `getTraderActivity`, `getTraderDecisions`, `getTraderPerformance`, `getTraderOrders`, `getTraderFills`),
+  대시보드 조회 (`getTraderSummary`, `getTraderStatus`, `getTraderEquity`, `getTraderStrategies`, `getTraderActivity`, `getTraderDecisions`, `getTraderPerformance`, `getTraderCosts`, `getTraderOrders`, `getTraderFills`),
   그래프·지표 (`getTraderChart`, `getTraderScores`, `getTraderStats`),
   조작 (`traderHalt`, `traderResume`, `traderSetStrategy`, `traderUpdateSettings`)
 

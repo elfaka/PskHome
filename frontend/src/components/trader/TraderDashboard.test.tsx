@@ -445,6 +445,41 @@ describe("TraderDashboard", () => {
     expect(within(perf).getByText("평가 4건 · 대기 1건")).toBeInTheDocument();
   });
 
+  it("shows the measured buy cost next to the slippage setting, with the same period", async () => {
+    const asked: (string | null)[] = [];
+    server.use(
+      http.get("/api/trader/costs", ({ request }) => {
+        asked.push(new URL(request.url).searchParams.get("days"));
+        return HttpResponse.json({
+          slippageBps: "10",
+          rows: [
+            {
+              strategyId: "ma_cross", signals: 12, withBook: 4, quoteOnly: 7, halfSpreadBp: "6.1234", sweepBp: "12.5000",
+              worstSweepBp: "21.0000", overSlippageRate: "0.2500", fullRate: "1.0000", level1Rate: "0.7500", avgAgeS: "0.812",
+            },
+          ],
+        });
+      })
+    );
+    const { user } = renderDashboard();
+    await openTab(user, "판단·성과");
+    const costs = await screen.findByRole("region", { name: "비용 실측" });
+    expect(within(costs).getByText(/설정 슬리피지\(편도 10.0bp\)/)).toBeInTheDocument();
+    const row = await within(costs).findByRole("row", { name: /^이동평균 교차/ });
+    expect(within(row).getAllByRole("cell").map((c) => c.textContent)).toEqual([
+      "이동평균 교차", "12건", "4건 (+7)", "6.1bp", "12.5bp", "21.0bp", "25%", "75%", "0.8초",
+    ]);
+    // 설정 슬리피지(10bp)보다 비싼 칸만 경고색
+    const cells = within(row).getAllByRole("cell");
+    expect(cells[3]).not.toHaveClass("text-warning-soft-fg");
+    expect(cells[4]).toHaveClass("text-warning-soft-fg");
+    // 기간은 신호 성과와 같이 바뀐다
+    const perf = screen.getByRole("region", { name: "신호 성과" });
+    await user.click(within(within(perf).getByRole("group", { name: "기간" })).getByRole("button", { name: "최근 5거래일" }));
+    expect(await within(costs).findByText(/최근 5거래일 · 측정만/)).toBeInTheDocument();
+    expect(asked).toContain("5");
+  });
+
   it("judges signal performance after costs, with the rule row and a period switch", async () => {
     const asked: (string | null)[] = [];
     server.use(

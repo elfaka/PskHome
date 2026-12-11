@@ -346,6 +346,12 @@ export function createTraderRouter(throttle = new LoginThrottle()): Router {
     res.json(await dashboard.getPerformance(days));
   });
 
+  router.get("/trader/costs", async (req, res) => {
+    const days = dashboard.parsePerformanceDays(req.query.days);
+    if (days == null) throw new HttpError(400, "BAD_REQUEST", "days 는 5 또는 20 이어야 합니다 (없으면 전체).");
+    res.json(await dashboard.getCosts(days));
+  });
+
   // --- 그래프·지표 (조회만) ---
 
   router.get("/trader/chart", async (req, res) => {

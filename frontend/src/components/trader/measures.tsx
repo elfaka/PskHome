@@ -1,8 +1,11 @@
 "use client";
 
-import type { TraderBreadth, TraderBreadthTrade, TraderUniversePerf } from "@/api/trader";
+import { getTraderCosts, type PerformanceDays, type TraderBreadth, type TraderBreadthTrade, type TraderCostRow, type TraderUniversePerf } from "@/api/trader";
+import Alert from "@/components/ui/Alert";
 import { cn } from "@/lib/cn";
-import { formatDec, formatRatioPct } from "@/lib/trader/decimal";
+import { usePolling } from "@/lib/stocksim/usePolling";
+import { cmpDec, formatDec, formatRatioPct } from "@/lib/trader/decimal";
+import { strategyLabel } from "@/lib/trader/labels";
 
 import { Mini } from "./charts";
 import { DataTable, num, Section, Signed, td } from "./ui";
@@ -144,5 +147,71 @@ function BreadthBody({ br }: { br: TraderBreadth }) {
       </DataTable>
       {rows.length === 0 && <p className="text-center text-[11px] text-fg-subtle">아직 신호가 없습니다.</p>}
     </div>
+  );
+}
+
+// ── 비용 실측 ──────────────────────────────────────────────────────────────
+
+const bp = (v: string | null | undefined) => (v == null ? "—" : `${formatDec(v, 1)}bp`);
+const pct0 = (v: string | null | undefined) => (v == null ? "—" : formatRatioPct(v, 0, false));
+
+/** 설정 슬리피지보다 비싸면 경고색 (값이 없으면 색 없음) */
+function overTone(v: string | null | undefined, slip: string | null): string {
+  return v != null && slip != null && cmpDec(v, slip) === 1 ? "text-warning-soft-fg" : "";
+}
+
+/**
+ * 비용 실측 — 매수 신호 순간 실제 호가로 샀다면 든 비용과 설정 슬리피지 비교 (신호 성과와 같은 기간).
+ * 성과 숫자는 모두 설정 슬리피지를 가정해 비용을 뺀다 — 실제 비용이 더 크면 성과가 실제보다 좋게 보인다.
+ */
+export function CostSection({ days, periodLabel }: { days: PerformanceDays; periodLabel: string }) {
+  const costs = usePolling(`costs:${days}`, () => getTraderCosts(days), 60_000, "비용 실측을 불러오지 못했습니다.");
+  const slip = costs.data?.slippageBps ?? null;
+  const rows = costs.data?.rows;
+  return (
+    <Section title="비용 실측" aside={<span className="text-[11px] text-fg-subtle">{periodLabel} · 측정만 · 주문과 무관</span>}>
+      <div className="mb-3 max-w-4xl space-y-1 text-[11px] text-fg-muted">
+        <p>
+          매수 신호가 난 순간의 실제 호가로 샀다면 든 비용입니다 (중간가 대비). <b className="font-medium text-fg">반 스프레드</b>는 최우선 매도호가 − 중간가,{" "}
+          <b className="font-medium text-fg">호가 소진</b>은 신호 수량만큼 매도호가를 낮은 가격부터 샀을 때 평균가 − 중간가입니다.
+        </p>
+        <p>
+          신호 성과·규칙대로 수익은 모두 설정 슬리피지(편도 {slip == null ? "—" : `${formatDec(slip, 1)}bp`})를 가정해 비용을 뺍니다. 호가 소진이 이보다 크면
+          성과가 실제보다 좋게 보입니다. 매도도 비슷한 스프레드를 낸다고 보면 왕복 비용은 대략 두 배입니다. 2026-12-11 전 신호는 체결 기록의 최우선 호가로 반
+          스프레드만 계산했습니다.
+        </p>
+      </div>
+      {costs.error && <Alert className="mb-2">{costs.error}</Alert>}
+      {rows === undefined && !costs.error ? (
+        <Loading text="불러오는 중…" />
+      ) : (
+        <DataTable
+          head={["전략", "매수 신호", "호가 기록", "반 스프레드", "호가 소진 (평균)", "최악", "설정보다 비쌈", "1호가로 체결", "호가 나이"]}
+          empty={rows?.length === 0}
+        >
+          {rows?.map((r) => <CostRow key={r.strategyId} r={r} slip={slip} />)}
+        </DataTable>
+      )}
+    </Section>
+  );
+}
+
+function CostRow({ r, slip }: { r: TraderCostRow; slip: string | null }) {
+  return (
+    <tr className="border-b border-line/60 last:border-0">
+      <td className={td}>{strategyLabel(r.strategyId)}</td>
+      <td className={num}>{r.signals}건</td>
+      <td className={num} title={r.quoteOnly ? `체결 기록 호가로 스프레드만: ${r.quoteOnly}건` : undefined}>
+        {r.withBook}건{r.quoteOnly ? <span className="text-fg-subtle"> (+{r.quoteOnly})</span> : null}
+      </td>
+      <td className={cn(num, overTone(r.halfSpreadBp, slip))}>{bp(r.halfSpreadBp)}</td>
+      <td className={cn(num, overTone(r.sweepBp, slip))}>{bp(r.sweepBp)}</td>
+      <td className={cn(num, overTone(r.worstSweepBp, slip))}>{bp(r.worstSweepBp)}</td>
+      <td className={num}>{pct0(r.overSlippageRate)}</td>
+      <td className={num} title={r.fullRate != null ? `호가 잔량으로 다 채움: ${pct0(r.fullRate)}` : undefined}>
+        {pct0(r.level1Rate)}
+      </td>
+      <td className={num}>{r.avgAgeS == null ? "—" : `${formatDec(r.avgAgeS, 1)}초`}</td>
+    </tr>
   );
 }

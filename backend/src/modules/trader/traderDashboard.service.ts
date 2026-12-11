@@ -2,6 +2,7 @@ import { TtlCache } from "../../lib/ttlCache.js";
 import { traderQuery, utcIso } from "./traderDb.js";
 import type {
   PerformanceDays,
+  TraderCosts,
   TraderDecision,
   TraderFill,
   TraderOrder,
@@ -380,6 +381,7 @@ const performanceCache = new TtlCache<TraderPerformanceRow[]>(60_000);
 /** 테스트용 */
 export function clearPerformanceCache(): void {
   performanceCache.clear();
+  costsCache.clear();
 }
 
 /**
@@ -488,4 +490,88 @@ SELECT g.strategy_id, g.action, g.horizon, g.n, g.avg_ret, g.win_rate, g.avg_mfe
     baselineCount: str(r.baseline_n),
     edgePct: str(r.edge),
   }));
+}
+
+/** inputs.book 의 값 (엔진이 Decimal 을 문자열로, 없음은 JSON null 로 남긴다) */
+const bookDec = (key: string, scale = 4) =>
+  `CAST(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(d.inputs, '$.book.${key}')), 'null') AS DECIMAL(20,${scale}))`;
+const bookFlag = (key: string) => `JSON_UNQUOTE(JSON_EXTRACT(d.inputs, '$.book.${key}'))`;
+
+const costsCache = new TtlCache<TraderCosts>(60_000);
+
+/**
+ * 비용 실측 — 전략별 매수 신호(그림자 포함)의 실제 호가 비용과 설정 슬리피지 비교. 기간은 신호 성과와 같은 최근 N 거래일(매수 판단 기준).
+ * 호가 기록(inputs.book)이 없는 신호는 그 봉 안 마지막 quotes 의 최우선 호가로 반 스프레드만 계산한다 (봉 = bar_ts ~ +60초).
+ * 모든 계산은 SQL DECIMAL.
+ */
+export async function getCosts(days: PerformanceDays = "all"): Promise<TraderCosts> {
+  return costsCache.get(String(days), () => loadCosts(days));
+}
+
+async function loadCosts(days: PerformanceDays): Promise<TraderCosts> {
+  const eff = await effectiveSettings();
+  const slip = rate(eff.slippage_bps);
+  const period =
+    days === "all"
+      ? ""
+      : `
+  recent AS (
+    SELECT MIN(kd) AS since
+      FROM (SELECT DISTINCT DATE(bar_ts + INTERVAL 9 HOUR) AS kd FROM strategy_decisions WHERE action = 'BUY' ORDER BY kd DESC LIMIT ?) t
+  ),`;
+  const periodWhere = days === "all" ? "" : "AND DATE(d.bar_ts + INTERVAL 9 HOUR) >= (SELECT since FROM recent)";
+  const rows = await traderQuery<Row>(
+    `WITH${period}
+  b AS (
+    SELECT d.strategy_id, d.symbol, d.bar_ts,
+           ${bookDec("half_spread_bp")} AS hs,
+           ${bookDec("sweep_bp")} AS sw,
+           ${bookFlag("full")} AS full_flag,
+           ${bookFlag("level1")} AS level1_flag,
+           ${bookDec("age_s", 3)} AS age
+      FROM strategy_decisions d
+     WHERE d.action = 'BUY' ${periodWhere}
+  ),
+  s AS (
+    SELECT b.*,
+           CASE WHEN b.hs IS NULL THEN (
+             SELECT (q.ask - q.bid) / (q.ask + q.bid) * 10000
+               FROM quotes q
+              WHERE q.symbol = b.symbol AND q.ts >= b.bar_ts AND q.ts < b.bar_ts + INTERVAL 60 SECOND
+                AND q.bid IS NOT NULL AND q.ask IS NOT NULL AND q.ask >= q.bid AND q.bid > 0
+              ORDER BY q.ts DESC, q.id DESC LIMIT 1
+           ) END AS q_hs
+      FROM b
+  )
+SELECT strategy_id, COUNT(*) AS n,
+       SUM(hs IS NOT NULL) AS n_book,
+       SUM(hs IS NULL AND q_hs IS NOT NULL) AS n_quote,
+       ROUND(AVG(COALESCE(hs, q_hs)), 4) AS half_spread,
+       ROUND(AVG(sw), 4) AS sweep,
+       MAX(sw) AS worst_sweep,
+       ROUND(AVG(CASE WHEN sw IS NOT NULL THEN sw > CAST(? AS DECIMAL(20,4)) END), 4) AS over_rate,
+       ROUND(AVG(CASE WHEN full_flag IN ('true', 'false') THEN full_flag = 'true' END), 4) AS full_rate,
+       ROUND(AVG(CASE WHEN level1_flag IN ('true', 'false') THEN level1_flag = 'true' END), 4) AS level1_rate,
+       ROUND(AVG(age), 3) AS age
+  FROM s
+ GROUP BY strategy_id
+ ORDER BY strategy_id`,
+    days === "all" ? [slip] : [days, slip]
+  );
+  return {
+    slippageBps: slip,
+    rows: rows.map((r) => ({
+      strategyId: reqStr(r.strategy_id),
+      signals: Number(r.n ?? 0),
+      withBook: Number(r.n_book ?? 0),
+      quoteOnly: Number(r.n_quote ?? 0),
+      halfSpreadBp: str(r.half_spread),
+      sweepBp: str(r.sweep),
+      worstSweepBp: str(r.worst_sweep),
+      overSlippageRate: str(r.over_rate),
+      fullRate: str(r.full_rate),
+      level1Rate: str(r.level1_rate),
+      avgAgeS: str(r.age),
+    })),
+  };
 }

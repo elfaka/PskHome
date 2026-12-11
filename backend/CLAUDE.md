@@ -246,6 +246,9 @@ Google Cloud Console 의 "승인된 리디렉션 URI" 와 묶여 있어서 마�
     매수 5분~장마감만 비용을 뺀다. **rule(규칙대로 거래했다면)은 엔진이 이미 비용을 뺀 값이라 다시 빼지 않는다.** 매도·청산은 "판 뒤 피한 손실"이라 net 이 null (t값은 그대로 평균).
     기준선 = 그 전략이 매수 신호를 낸 종목·KST 거래일의 모든 1분봉(`bars` interval_s=60)에서 샀다면 N분 뒤(같은 날 봉이 있을 때만)·그날 마지막 봉 종가까지의 평균 수익률 (매수 5분~장마감만).
     기간은 signal_performance 에 있는 최근 N 개 KST 거래일(`DATE(signal_ts + INTERVAL 9 HOUR)`). 한 번의 `WITH … SELECT` 로 계산하고 기간별로 60초 캐시한다 (`TtlCache`)
+  - **비용 실측** `costs?days=5|20`(신호 성과와 같은 기간 규칙, 매수 판단의 최근 N 거래일): `{slippageBps, rows}` — 전략별 매수 신호(그림자 포함) 수·`withBook`(엔진 판단 기록 `inputs.book` 있음)·
+    `quoteOnly`(기록 전 신호를 그 봉 안 마지막 quotes 최우선 호가로 반 스프레드만)·`halfSpreadBp`·`sweepBp`(신호 수량 × 종가만큼 매도호가를 먹은 평균가 − 중간가)·`worstSweepBp`·
+    `overSlippageRate`(호가 소진 > 설정 슬리피지)·`fullRate`·`level1Rate`·`avgAgeS`. bp 는 중간가 대비, 모두 문자열(SQL DECIMAL). 기간별 60초 캐시
   - 엔진 DB 스키마(`trader/migrations`)나 판단 기록(`inputs` JSON)이 바뀌면 `traderDashboard`·`traderStatus`·`traderCharts` 서비스를 함께 고친다
 
 ## 데이터베이스

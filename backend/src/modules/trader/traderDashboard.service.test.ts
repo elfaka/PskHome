@@ -37,6 +37,8 @@ describe("trader dashboard service", () => {
     await svc.listDecisions(10, { strategy: "ma_cross", signalsOnly: true });
     await svc.getPerformance();
     await svc.getPerformance(5);
+    await svc.getCosts();
+    await svc.getCosts(20);
     for (const q of db.queries) {
       expect(q.sql.trimStart().toUpperCase()).toMatch(/^(SELECT|WITH)\b/);
       expect(q.sql).not.toMatch(/\b(INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER|TRUNCATE)\b/i);
@@ -293,6 +295,64 @@ describe("trader dashboard service", () => {
     expect(utcIso("2026-11-26 00:30:00")).toBe("2026-11-26T00:30:00.000Z");
     expect(utcIso("2026-11-26 00:30:00.5")).toBe("2026-11-26T00:30:00.500Z");
     expect(utcIso(null)).toBeNull();
+  });
+});
+
+describe("cost reality (비용 실측)", () => {
+  it("reads inputs.book for BUY signals and falls back to quote spreads", async () => {
+    db.answer = (sql) => {
+      if (sql.includes("settings_effective")) return [{ value: JSON.stringify({ effective: { slippage_bps: "10" } }) }];
+      if (sql.includes("$.book.half_spread_bp"))
+        return [
+          {
+            strategy_id: "ma_cross",
+            n: 12,
+            n_book: 4,
+            n_quote: 7,
+            half_spread: "6.1234",
+            sweep: "8.5000",
+            worst_sweep: "21.0000",
+            over_rate: "0.2500",
+            full_rate: "1.0000",
+            level1_rate: "0.7500",
+            age: "0.812",
+          },
+        ];
+      return [];
+    };
+    const got = await svc.getCosts(5);
+    expect(got).toEqual({
+      slippageBps: "10",
+      rows: [
+        {
+          strategyId: "ma_cross",
+          signals: 12,
+          withBook: 4,
+          quoteOnly: 7,
+          halfSpreadBp: "6.1234",
+          sweepBp: "8.5000",
+          worstSweepBp: "21.0000",
+          overSlippageRate: "0.2500",
+          fullRate: "1.0000",
+          level1Rate: "0.7500",
+          avgAgeS: "0.812",
+        },
+      ],
+    });
+    const q = db.queries.find((x) => x.sql.includes("$.book.half_spread_bp"))!;
+    expect(q.sql).toContain("d.action = 'BUY'");
+    // 호가 기록 전 신호는 그 봉 안 마지막 최우선 호가로 반 스프레드만
+    expect(q.sql).toContain("(q.ask - q.bid) / (q.ask + q.bid) * 10000");
+    expect(q.sql).toContain("q.ts < b.bar_ts + INTERVAL 60 SECOND");
+    expect(q.sql).toContain("sw > CAST(? AS DECIMAL(20,4))");
+    expect(q.params).toEqual([5, "10"]);
+  });
+
+  it("passes a null slippage when the setting is missing or malformed", async () => {
+    db.answer = (sql) => (sql.includes("settings_effective") ? [{ value: JSON.stringify({ effective: { slippage_bps: "abc" } }) }] : []);
+    const got = await svc.getCosts();
+    expect(got).toEqual({ slippageBps: null, rows: [] });
+    expect(db.queries.at(-1)!.params).toEqual([null]);
   });
 });
 

@@ -49,6 +49,7 @@ import {
 } from "@/lib/trader/labels";
 import { formatSettingValue, settingMeta } from "@/lib/trader/settingsMeta";
 
+import { CostSection } from "./measures";
 import { SymbolText, useSymbolName } from "./names";
 import { useStepUp } from "./stepUp";
 import {
@@ -857,6 +858,7 @@ function PerformanceSection() {
   }
   const cost = rows?.find((r) => r.costPct != null)?.costPct ?? null;
   return (
+    <>
     <Section title="신호 성과" aside={<Segmented<PerformanceDays> label="기간" value={days} options={PERIODS} onChange={setDays} />}>
       <div className="mb-3 space-y-1 rounded-control bg-surface-2 px-3 py-2 text-[11px] text-fg-muted">
         <p>
@@ -912,6 +914,8 @@ function PerformanceSection() {
         })}
       </div>
     </Section>
+    <CostSection days={days} periodLabel={PERIODS.find((p) => p.value === days)?.label ?? "전체"} />
+    </>
   );
 }
 

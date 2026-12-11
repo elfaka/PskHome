@@ -141,6 +141,40 @@ export interface TraderPerformanceRow {
   edgePct: Dec | null;
 }
 
+/**
+ * 비용 실측 — 전략별 매수 신호 순간의 실제 호가 비용 (엔진 판단 기록 inputs.book, 2026-12-11 부터).
+ * bp 는 중간가 대비. 그 전 신호는 quotes 의 최우선 호가로 반 스프레드만 계산한다 (quoteOnly).
+ */
+export interface TraderCostRow {
+  strategyId: string;
+  /** 매수 신호 수 */
+  signals: number;
+  /** 엔진이 호가 비용을 남긴 신호 수 */
+  withBook: number;
+  /** 호가 기록 전이라 quotes 최우선 호가로 스프레드만 계산한 신호 수 */
+  quoteOnly: number;
+  /** 평균 반 스프레드 (호가 기록 + quotes 계산 모두) */
+  halfSpreadBp: Dec | null;
+  /** 평균 호가 소진 비용 — 신호 수량 × 종가만큼 매도호가를 먹었을 때 평균가 − 중간가 */
+  sweepBp: Dec | null;
+  /** 가장 비쌌던 호가 소진 비용 */
+  worstSweepBp: Dec | null;
+  /** 호가 소진 비용 > 설정 슬리피지 인 비율 (0~1) */
+  overSlippageRate: Dec | null;
+  /** 호가 잔량으로 금액을 다 채운 비율 (0~1) */
+  fullRate: Dec | null;
+  /** 최우선 매도호가 하나로 다 채운 비율 (0~1) */
+  level1Rate: Dec | null;
+  /** 평균 호가 나이 (초, 엔진이 받은 뒤 판단까지) */
+  avgAgeS: Dec | null;
+}
+
+export interface TraderCosts {
+  /** 설정 슬리피지 (편도 bp, settings_effective) */
+  slippageBps: Dec | null;
+  rows: TraderCostRow[];
+}
+
 /** 신호 성과 기간: 최근 N 거래일(KST) 또는 전체 */
 export type PerformanceDays = 5 | 20 | "all";
 

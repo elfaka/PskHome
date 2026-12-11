@@ -193,6 +193,34 @@ export async function getTraderPerformance(days: PerformanceDays = "all"): Promi
   return (await api.get<TraderPerformanceRow[]>("/api/trader/performance", { params })).data;
 }
 
+/** 비용 실측 — 전략별 매수 신호 순간의 실제 호가 비용 (bp 는 중간가 대비, 비율은 0~1) */
+export interface TraderCostRow {
+  strategyId: string;
+  signals: number;
+  /** 엔진이 호가 비용을 남긴 신호 수 (2026-12-11 부터) */
+  withBook: number;
+  /** 호가 기록 전이라 체결 기록의 최우선 호가로 반 스프레드만 계산한 신호 수 */
+  quoteOnly: number;
+  halfSpreadBp: Dec | null;
+  sweepBp: Dec | null;
+  worstSweepBp: Dec | null;
+  overSlippageRate: Dec | null;
+  fullRate: Dec | null;
+  level1Rate: Dec | null;
+  avgAgeS: Dec | null;
+}
+
+export interface TraderCosts {
+  /** 설정 슬리피지 (편도 bp) */
+  slippageBps: Dec | null;
+  rows: TraderCostRow[];
+}
+
+export async function getTraderCosts(days: PerformanceDays = "all"): Promise<TraderCosts> {
+  const params = days === "all" ? {} : { days };
+  return (await api.get<TraderCosts>("/api/trader/costs", { params })).data;
+}
+
 // ── 상태 · 전략 · 추이 · 활동 ────────────────────────────────────────────────
 
 export type EngineRunState = "running" | "stale" | "unknown";
