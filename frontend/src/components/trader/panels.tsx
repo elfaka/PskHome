@@ -734,34 +734,46 @@ const PERIODS: { value: PerformanceDays; label: string }[] = [
   { value: 20, label: "최근 20거래일" },
   { value: 5, label: "최근 5거래일" },
 ];
-/** 이 건수 미만이면 결론을 내리지 않는다 */
+/**
+ * 판단 기준 (결과 보기 전에 고정, 2026-12-11 — trader/CLAUDE.md "판단 기준"):
+ * 신호 30건 이상 · 거래일 15일 이상 · 비용 뒤 평균 > 0 · 날짜 묶음 t값 ≥ 2 를 모두 만족해야 "기준 통과(검토 대상)".
+ */
 const MIN_SAMPLE = 30;
+const MIN_DAYS = 15;
+const MIN_T = "2";
 
 /**
- * 매수 카드 한 줄 판정 — 규칙대로(rule)에 평가된 신호가 있으면 그것, 없으면 30분 뒤 기준.
- * 비교는 문자열 Decimal(`cmpDec`)로 한다.
+ * 매수 카드 한 줄 판정 — 행 하나(규칙대로 1분봉·15분봉 ATR 각각, 없으면 30분 뒤)를 위 기준으로 본다.
+ * t값은 날짜 묶음 값(dayTStat)이다 — 같은 날 신호는 함께 움직여 신호 단위 t값은 실제보다 크게 나온다. 비교는 문자열 Decimal(`cmpDec`).
  */
-function performanceVerdict(list: TraderPerformanceRow[]): { basis: string; text: string; tone: string } | null {
-  const row = list.find((r) => r.horizon === "rule" && r.count > 0) ?? list.find((r) => r.horizon === "30m" && r.count > 0);
-  if (!row) return null;
+export function performanceVerdict(row: TraderPerformanceRow): { basis: string; text: string; tone: string } {
   const net = row.netAvgReturnPct ?? null;
-  const t = row.tStat ?? null;
+  const t = row.dayTStat ?? null;
+  const days = row.days ?? 0;
   let word: string;
   let tone: string = TONE_TEXT.flat;
-  if (row.count < MIN_SAMPLE) word = `표본 부족 (${MIN_SAMPLE}건 미만)`;
+  if (row.count < MIN_SAMPLE || days < MIN_DAYS) word = `표본 부족 (${MIN_SAMPLE}건·${MIN_DAYS}거래일 미만)`;
   else if (net == null) word = "비용 정보가 없어 판단 못 함";
   else if (cmpDec(net, "0") !== 1) {
     word = "비용 뒤 마이너스";
     tone = TONE_TEXT.down;
-  } else if (t != null && cmpDec(t, "2") !== -1) {
-    word = "비용 뒤 플러스 (통계적으로 의미 있음)";
+  } else if (t != null && cmpDec(t, MIN_T) !== -1) {
+    word = "기준 통과 (검토 대상)";
     tone = TONE_TEXT.up;
-  } else word = "플러스지만 확실하지 않음";
+  } else word = "플러스지만 기준 미달 (t < 2)";
   return {
     basis: `${HORIZON_LABEL[row.horizon] ?? row.horizon} 기준`,
-    text: `비용 뒤 평균 ${formatRatioPct(net, 2)} · ${row.count}건 · t ${t == null ? "—" : formatDec(t, 1)} — ${word}`,
+    text: `비용 뒤 평균 ${formatRatioPct(net, 2)} · ${row.count}건 · ${days}거래일 · t ${t == null ? "—" : formatDec(t, 1)} — ${word}`,
     tone,
   };
+}
+
+/** 판정할 행 — 규칙대로(1분봉·15분봉) 중 평가된 것, 없으면 30분 뒤 */
+function verdictRows(list: TraderPerformanceRow[]): TraderPerformanceRow[] {
+  const rules = list.filter((r) => isRuleHorizon(r.horizon) && r.count > 0);
+  if (rules.length) return rules;
+  const m30 = list.find((r) => r.horizon === "30m" && r.count > 0);
+  return m30 ? [m30] : [];
 }
 
 /** 비율 → 부호 있는 퍼센트 (없으면 —) */
@@ -773,7 +785,7 @@ function PctCell({ value, title }: { value: string | null | undefined; title?: s
   );
 }
 
-const PERF_HEAD = ["건수", "총수익", "순수익", "기준선 대비", "t값", "승률(비용 뒤)", "최악"];
+const PERF_HEAD = ["건수", "거래일", "총수익", "순수익", "기준선 대비", "t값(날짜)", "승률(비용 뒤)", "최악"];
 
 /** 전략·신호 카드의 기간별 숫자 표 (좁은 화면에서는 카드 안에서 가로 스크롤) */
 function PerformanceTable({ list }: { list: TraderPerformanceRow[] }) {
@@ -806,6 +818,7 @@ function PerformanceTable({ list }: { list: TraderPerformanceRow[] }) {
                   {r.count}
                   {r.pending ? <span className="text-fg-subtle"> +{r.pending}</span> : null}
                 </td>
+                <td className="py-1.5 pl-3 text-right tabular-nums text-fg-muted">{r.days ?? "—"}</td>
                 {/* 규칙대로는 엔진이 비용을 뺀 값만 있다 → 총수익 칸은 비운다 */}
                 <PctCell value={done && !rule ? r.avgReturnPct : null} />
                 <PctCell value={done ? r.netAvgReturnPct : null} />
@@ -813,7 +826,12 @@ function PerformanceTable({ list }: { list: TraderPerformanceRow[] }) {
                   value={done ? r.edgePct : null}
                   title={r.baselinePct != null ? `기준선 ${formatRatioPct(r.baselinePct, 2)} (1분봉 ${formatDec(r.baselineCount ?? null)}개)` : undefined}
                 />
-                <td className="py-1.5 pl-3 text-right tabular-nums text-fg">{done && r.tStat != null ? formatDec(r.tStat, 1) : "—"}</td>
+                <td
+                  className="py-1.5 pl-3 text-right tabular-nums text-fg"
+                  title={r.tStat != null ? `신호 단위 t ${formatDec(r.tStat, 1)} (같은 날 신호를 독립으로 본 값 — 참고)` : undefined}
+                >
+                  {done && r.dayTStat != null ? formatDec(r.dayTStat, 1) : "—"}
+                </td>
                 <td className="py-1.5 pl-3 text-right tabular-nums text-fg">
                   {done && r.netWinRate != null ? formatRatioPct(r.netWinRate, 0, false) : "—"}
                 </td>
@@ -848,8 +866,12 @@ function PerformanceSection() {
         <p>
           <b className="font-medium text-fg">총수익</b>은 비용 전 평균, <b className="font-medium text-fg">순수익</b>은 수수료·세금·슬리피지
           {cost ? `(왕복 ${formatRatioPct(cost, 2, false)})` : ""}를 뺀 평균입니다. <b className="font-medium text-fg">기준선 대비</b>는 같은 종목·같은 날 아무
-          1분봉에서 샀을 때보다 얼마나 나았는지(비용 전), <b className="font-medium text-fg">t값</b>은 평균이 우연이 아닐 정도로 2 이상이면 믿을 만하다고 봅니다.
-          {MIN_SAMPLE}건 미만은 판단하지 않습니다.
+          1분봉에서 샀을 때보다 얼마나 나았는지(비용 전)입니다. <b className="font-medium text-fg">t값(날짜)</b>은 거래일별 평균으로 구한 값입니다 — 같은 날 신호는
+          함께 움직여 신호 하나하나를 독립으로 보면 t값이 부풀려집니다 (신호 단위 t값은 칸에 마우스를 올리면 보입니다).
+        </p>
+        <p>
+          <b className="font-medium text-fg">판단 기준</b>(결과를 보기 전에 정함): {MIN_SAMPLE}건·{MIN_DAYS}거래일 이상 · 비용 뒤 평균 &gt; 0 · t값(날짜) ≥ 2 를 모두
+          만족하면 &ldquo;기준 통과(검토 대상)&rdquo;입니다. 2027-01-15 이후 한 번 보고 주문 전략 교체 여부를 정합니다 — 그 전에 기준이나 설정을 바꾸지 않습니다.
         </p>
         <p>
           <b className="font-medium text-fg">규칙대로</b>는 다음 봉 시가에 사서 위험 관리처럼 ATR 손절·목표, 15:15 청산을 따랐다면의 비용 뒤 수익입니다.
@@ -864,7 +886,7 @@ function PerformanceSection() {
           const [sid, action] = key.split("|");
           const done = list.filter((r) => !isRuleHorizon(r.horizon)).reduce((a, r) => a + r.count, 0);
           const pending = list.filter((r) => !isRuleHorizon(r.horizon)).reduce((a, r) => a + r.pending, 0);
-          const verdict = action === "BUY" ? performanceVerdict(list) : null;
+          const verdicts = action === "BUY" ? verdictRows(list).map(performanceVerdict) : [];
           return (
             <figure key={key} className="min-w-0 rounded-card border border-line bg-surface p-4">
               <figcaption className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -875,12 +897,12 @@ function PerformanceSection() {
                   평가 {done}건{pending ? ` · 대기 ${pending}건` : ""}
                 </span>
               </figcaption>
-              {verdict && (
-                <p className="mb-3 rounded-control bg-surface-2 px-3 py-2 text-xs">
+              {verdicts.map((verdict) => (
+                <p key={verdict.basis} className="mb-2 rounded-control bg-surface-2 px-3 py-2 text-xs last-of-type:mb-3">
                   <span className="text-fg-subtle">{verdict.basis} · </span>
                   <span className={cn("font-medium tabular-nums", verdict.tone)}>{verdict.text}</span>
                 </p>
-              )}
+              ))}
               <PerformanceTable list={list} />
               <div className="mt-4 border-t border-line pt-4">
                 <PerformanceChart list={list} />

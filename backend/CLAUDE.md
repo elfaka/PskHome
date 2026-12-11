@@ -224,6 +224,8 @@ Google Cloud Console 의 "승인된 리디렉션 URI" 와 묶여 있어서 마�
   조정 예정(`pending`)·조정 기록·일별 그림자 가치/단순 보유(`series`, 최근 400점)·구간 성과(`stats.reference` 참고 구간 / `live` 그림자 기록). 키는 camelCase 로 바꾸고 값은 문자열 그대로,
   형식이 틀린 칸은 null·틀린 점은 뺀다(`volTargetState`). 시작일·`latest` 가 없으면 전체 null. 조정 결정은 위험 이벤트 `VOLTARGET_REBALANCE`(활동 로그 system·정보).
   활동 로그 퍼센트는 `pctOf`(BigInt 문자열 연산)로 만든다 — `Number()` 로 반올림하지 않는다.
+  `status.breadth`: 시장 폭 그림자 기록(engine_state `breadth`) — 최근 비율·기준·신호일별 5·40거래일 뒤 성과(`outcomes`, 최근 30개, `trades` 는 보유일 → {status, exitDate, ret})·아무 날 비교(`baseline`). 400일 `history` 는 내려보내지 않는다 (`breadthState`).
+  `status.universePerf`: 종목 선정 효과(engine_state `universe_perf`) — 날짜별 선정 평균·069500·초과·종목별(최근 20일)과 통계(`universePerfState`).
 - **그래프·지표 API** (`traderCharts.service.ts`, 조회만):
   `chart?symbol=&interval=60|300`(그 종목 봉이 있는 마지막 KST 거래일의 봉·VWAP/SMA20 선·체결·신호·보유 시 손절/목표가·최신 지표와 VWAP 괴리) ·
   `scores?symbol=`(점수 전략 합계·가격/맥락/이슈 점수 추이, 기준선, 최신 항목별 점수) ·
@@ -240,6 +242,7 @@ Google Cloud Console 의 "승인된 리디렉션 URI" 와 묶여 있어서 마�
   - **신호 성과** `performance?days=5|20`(없으면 전체, 그 밖은 400): 전략 × 신호 × 기간(5m·15m·30m·close·rule) 줄마다 건수·평균·승률·최대 유리/불리에 더해
     `costPct`(왕복 비용 = 매수·매도 수수료 + 매도 세금 + 슬리피지 bps × 2 / 10000, `settings_effective` 현재값) · `netAvgReturnPct`·`netWinRate`(비용 뒤) ·
     `stdevPct`·`worstPct`·`tStat`(평균 / (표준편차/√n), 2건 미만·표준편차 0 이면 null) · `baselinePct`·`baselineCount`·`edgePct`(평균 − 기준선) 를 준다. 모두 문자열.
+    `days`(평가된 KST 거래일 수, number)·`dayTStat`(날짜 묶음 t값 — 거래일별 평균 순수익의 평균 / (표준편차/√거래일), 2일 미만·표준편차 0 이면 null)도 준다. 판단 기준은 이 값이다 (`trader/CLAUDE.md` "판단 기준").
     매수 5분~장마감만 비용을 뺀다. **rule(규칙대로 거래했다면)은 엔진이 이미 비용을 뺀 값이라 다시 빼지 않는다.** 매도·청산은 "판 뒤 피한 손실"이라 net 이 null (t값은 그대로 평균).
     기준선 = 그 전략이 매수 신호를 낸 종목·KST 거래일의 모든 1분봉(`bars` interval_s=60)에서 샀다면 N분 뒤(같은 날 봉이 있을 때만)·그날 마지막 봉 종가까지의 평균 수익률 (매수 5분~장마감만).
     기간은 signal_performance 에 있는 최근 N 개 KST 거래일(`DATE(signal_ts + INTERVAL 9 HOUR)`). 한 번의 `WITH … SELECT` 로 계산하고 기간별로 60초 캐시한다 (`TtlCache`)

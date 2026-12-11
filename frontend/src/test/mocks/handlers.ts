@@ -198,6 +198,34 @@ export const mockTraderStatus = {
       live: null,
     },
   },
+  universePerf: {
+    checked: "2026-12-10",
+    at: "2026-12-10T06:46:00Z",
+    bench: "069500",
+    stats: { days: 3, avgExcess: "0.004000", sd: "0.006", t: "1.1547", winRate: "0.6667", avg: "0.009000", bench: "0.005000" },
+    days: [
+      { date: "2026-12-08", status: "OK", reason: null, n: 2, avg: "0.010000", bench: "0.004000", excess: "0.006000", symbols: [{ symbol: "005930", ret: "0.02" }, { symbol: "000660", ret: "0" }] },
+      { date: "2026-12-09", status: "NO_DATA", reason: "069500 시세 없음", n: null, avg: null, bench: null, excess: null, symbols: [] },
+      { date: "2026-12-10", status: "OK", reason: null, n: 2, avg: "-0.002000", bench: "0.001000", excess: "-0.003000", symbols: [{ symbol: "005930", ret: "-0.004" }, { symbol: "000660", ret: "0" }] },
+    ],
+  },
+  breadth: {
+    checked: "2026-12-10",
+    at: "2026-12-10T11:31:00Z",
+    threshold: "0.3",
+    latest: { date: "2026-12-10", ratio: "0.1250", oversold: 36, total: 288, signal: false },
+    holds: [5, 40],
+    outcomes: [
+      {
+        date: "2026-11-02",
+        ratio: "0.3300",
+        entryDate: "2026-11-03",
+        status: "OK",
+        trades: { "5": { status: "DONE", exitDate: "2026-11-09", ret: "0.021000" }, "40": { status: "PENDING", exitDate: null, ret: null } },
+      },
+    ],
+    baseline: { "5": { avg: "0.003000", n: 6 }, "40": { avg: null, n: 0 } },
+  },
   alerts: [],
 };
 

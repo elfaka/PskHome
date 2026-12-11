@@ -472,3 +472,60 @@ describe("volatility target shadow record", () => {
     );
   });
 });
+
+describe("breadthState / universePerfState (측정 보강 B·C)", () => {
+  it("maps breadth signal outcomes per hold and keeps the baseline", () => {
+    const b = svc.breadthState({
+      checked: "2026-12-10",
+      at: "2026-12-10T11:31:00+00:00",
+      threshold: "0.3",
+      holds: [5, 40],
+      latest: { date: "2026-12-10", ratio: "0.3125", oversold: 90, total: 288, signal: true },
+      history: [{ date: "2026-12-10", ratio: "0.3125" }],
+      outcomes: [
+        { date: "2026-11-02", ratio: "0.3300", entry_date: "2026-11-03", r5: { status: "DONE", exit_date: "2026-11-09", ret: "0.021000" }, r40: { status: "PENDING" } },
+        { date: "2026-12-10", ratio: "0.3125", r5: { status: "PENDING" }, r40: { status: "PENDING" } },
+        { date: "bad" },
+        { date: "2026-12-11", ratio: "0.31", status: "NO_DATA" },
+      ],
+      baseline: { r5: { avg: "0.003000", n: 12 }, r40: { avg: null, n: 0 } },
+    })!;
+    expect(b.latest).toEqual({ date: "2026-12-10", ratio: "0.3125", oversold: 90, total: 288, signal: true });
+    expect(b.holds).toEqual([5, 40]);
+    expect(b.outcomes).toHaveLength(3);
+    expect(b.outcomes[0]).toEqual({
+      date: "2026-11-02",
+      ratio: "0.3300",
+      entryDate: "2026-11-03",
+      status: "OK",
+      trades: { "5": { status: "DONE", exitDate: "2026-11-09", ret: "0.021000" }, "40": { status: "PENDING", exitDate: null, ret: null } },
+    });
+    expect(b.outcomes[2]).toMatchObject({ status: "NO_DATA", trades: { "5": null, "40": null } });
+    expect(b.baseline).toEqual({ "5": { avg: "0.003000", n: 12 }, "40": { avg: null, n: 0 } });
+    expect(b).not.toHaveProperty("history");
+    expect(svc.breadthState(null)).toBeNull();
+  });
+
+  it("maps universe selection effect and caps the days", () => {
+    const days = Array.from({ length: svc.UNIVERSE_PERF_DAYS_MAX + 5 }, (_, i) => ({
+      date: `2026-11-${String(i + 1).padStart(2, "0")}`,
+      status: "OK",
+      n: 2,
+      avg: "0.010000",
+      bench: "0.004000",
+      excess: "0.006000",
+      symbols: [{ symbol: "005930", ret: "0.02" }, { symbol: "000660", ret: null }, { bad: 1 }],
+    }));
+    const u = svc.universePerfState({
+      checked: "2026-12-10",
+      bench: "069500",
+      stats: { days: 25, avg_excess: "0.006000", sd: "0.01", t: "3.0000", win_rate: "0.6000", avg: "0.01", bench: "0.004" },
+      days: [...days, { date: "2026-12-10", status: "NO_DATA", reason: "시세가 있는 종목이 절반 미만", symbols: [] }],
+    })!;
+    expect(u.stats).toEqual({ days: 25, avgExcess: "0.006000", sd: "0.01", t: "3.0000", winRate: "0.6000", avg: "0.01", bench: "0.004" });
+    expect(u.days).toHaveLength(svc.UNIVERSE_PERF_DAYS_MAX);
+    expect(u.days.at(-1)).toMatchObject({ date: "2026-12-10", status: "NO_DATA", reason: "시세가 있는 종목이 절반 미만", excess: null });
+    expect(u.days[0].symbols).toEqual([{ symbol: "005930", ret: "0.02" }, { symbol: "000660", ret: null }]);
+    expect(svc.universePerfState("x" as never)).toBeNull();
+  });
+});

@@ -151,6 +151,10 @@ export interface TraderPerformanceRow {
   worstPct?: Dec | null;
   /** 평균 / (표준편차 / √건수) — 매수는 비용 뒤 평균 기준 */
   tStat?: Dec | null;
+  /** 평가된 신호가 있는 거래일 수. 옛 백엔드면 없다 */
+  days?: number;
+  /** 날짜 묶음 t값 — 거래일별 평균 순수익으로 계산 (판단 기준). 2일 미만이면 null */
+  dayTStat?: Dec | null;
   /** 같은 종목·거래일의 아무 1분봉에서 샀을 때 평균 (매수 5분~장마감만) */
   baselinePct?: Dec | null;
   baselineCount?: string | null;
@@ -264,7 +268,47 @@ export interface TraderStatus {
   universe?: TraderUniverse | null;
   /** 변동성 타깃 그림자 기록 (엔진이 평일 20:30 이후 하루 한 번). 아직 없거나 옛 백엔드면 null·없음 */
   voltarget?: TraderVolTarget | null;
+  /** 시장 폭 그림자 기록 — 최근 비율·신호 뒤 성과. 없거나 옛 백엔드면 null·없음 */
+  breadth?: TraderBreadth | null;
+  /** 종목 선정 효과 — 자동 선정 종목 vs 069500 장중 수익. 없거나 옛 백엔드면 null·없음 */
+  universePerf?: TraderUniversePerf | null;
   alerts: TraderAlert[];
+}
+
+export interface TraderBreadthTrade {
+  status: "DONE" | "PENDING";
+  exitDate: string | null;
+  /** 비용 뒤 순수익 (비율) */
+  ret: Dec | null;
+}
+
+export interface TraderBreadth {
+  checked: string | null;
+  at: string | null;
+  threshold: Dec | null;
+  latest: { date: string | null; ratio: Dec | null; oversold: number | null; total: number | null; signal: boolean } | null;
+  holds: number[];
+  outcomes: { date: string; ratio: Dec | null; entryDate: string | null; status: "OK" | "NO_DATA"; trades: Record<string, TraderBreadthTrade | null> }[];
+  baseline: Record<string, { avg: Dec | null; n: number }>;
+}
+
+export interface TraderUniversePerfDay {
+  date: string;
+  status: "OK" | "NO_DATA";
+  reason: string | null;
+  n: number | null;
+  avg: Dec | null;
+  bench: Dec | null;
+  excess: Dec | null;
+  symbols: { symbol: string; ret: Dec | null }[];
+}
+
+export interface TraderUniversePerf {
+  checked: string | null;
+  at: string | null;
+  bench: string;
+  stats: { days: number; avgExcess: Dec | null; sd: Dec | null; t: Dec | null; winRate: Dec | null; avg: Dec | null; bench: Dec | null };
+  days: TraderUniversePerfDay[];
 }
 
 /** 변동성 타깃 구간 성과 (구간 첫날 종가 → 마지막 날 종가). 비율 문자열 */

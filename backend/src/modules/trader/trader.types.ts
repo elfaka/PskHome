@@ -126,6 +126,13 @@ export interface TraderPerformanceRow {
   worstPct: Dec | null;
   /** t값 = 평균 / (표준편차 / √건수). 매수는 비용 뒤 평균, 매도·청산은 그대로 평균. 2건 미만·표준편차 0 이면 null */
   tStat: Dec | null;
+  /** 평가된 신호가 있는 KST 거래일 수 */
+  days: number;
+  /**
+   * 날짜 묶음 t값 — 거래일별 평균 순수익(매수 5분~장마감은 비용 뒤, 규칙대로는 그대로, 매도·청산은 수익률)의
+   * 평균 / (표준편차 / √거래일 수). 같은 날 신호는 함께 움직여 독립이 아니라 판단 기준은 이 값이다. 2일 미만·표준편차 0 이면 null
+   */
+  dayTStat: Dec | null;
   /** 기준선 — 같은 종목·같은 거래일의 아무 1분봉에서 샀을 때 같은 기간 평균 수익률 (매수 5분~장마감만) */
   baselinePct: Dec | null;
   /** 기준선에 들어간 1분봉 수 */
@@ -200,7 +207,68 @@ export interface TraderStatus {
   } | null;
   /** 변동성 타깃 그림자 기록 (engine_state `voltarget`, 평일 20:30 이후 하루 한 번). 없거나 형식이 깨졌으면 null */
   voltarget: TraderVolTarget | null;
+  /** 시장 폭 그림자 기록 (engine_state `breadth`) — 최근 비율·신호 뒤 5·40거래일 성과. 없으면 null */
+  breadth: TraderBreadth | null;
+  /** 종목 선정 효과 (engine_state `universe_perf`) — 자동 선정 종목 vs 069500 장중 수익. 없으면 null */
+  universePerf: TraderUniversePerf | null;
   alerts: TraderAlert[];
+}
+
+export interface TraderBreadthTrade {
+  status: "DONE" | "PENDING";
+  exitDate: string | null;
+  /** 비용 뒤 순수익 (비율 문자열) */
+  ret: Dec | null;
+}
+
+export interface TraderBreadth {
+  checked: string | null;
+  at: string | null;
+  /** 과매도 비율 기준 (예 "0.30") */
+  threshold: Dec | null;
+  latest: { date: string | null; ratio: Dec | null; oversold: number | null; total: number | null; signal: boolean } | null;
+  /** 보유 거래일 (예 [5, 40]) */
+  holds: number[];
+  /** 신호일(비율 ≥ 기준)마다 069500 다음 날 시가 매수 → N거래일 뒤 종가의 비용 뒤 수익. 최근 30개, 오래된 순 */
+  outcomes: {
+    date: string;
+    ratio: Dec | null;
+    entryDate: string | null;
+    status: "OK" | "NO_DATA";
+    trades: Record<string, TraderBreadthTrade | null>;
+  }[];
+  /** 기록 시작 뒤 아무 날에 같은 방식으로 샀다면의 평균 (보유일 → {avg, n}) */
+  baseline: Record<string, { avg: Dec | null; n: number }>;
+}
+
+export interface TraderUniversePerfDay {
+  date: string;
+  status: "OK" | "NO_DATA";
+  reason: string | null;
+  /** 수익률이 있는 종목 수 */
+  n: number | null;
+  /** 선정 종목 단순 평균 · 069500 · 초과 (정규장 첫 → 마지막 체결, 비용 전) */
+  avg: Dec | null;
+  bench: Dec | null;
+  excess: Dec | null;
+  symbols: { symbol: string; ret: Dec | null }[];
+}
+
+export interface TraderUniversePerf {
+  checked: string | null;
+  at: string | null;
+  bench: string;
+  stats: {
+    days: number;
+    avgExcess: Dec | null;
+    sd: Dec | null;
+    t: Dec | null;
+    winRate: Dec | null;
+    avg: Dec | null;
+    bench: Dec | null;
+  };
+  /** 최근 20일, 오래된 순 */
+  days: TraderUniversePerfDay[];
 }
 
 /** 변동성 타깃 구간 성과 (구간 첫날 종가 → 마지막 날 종가). 비율은 Decimal 문자열 */

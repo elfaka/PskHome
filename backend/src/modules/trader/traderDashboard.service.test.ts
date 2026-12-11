@@ -187,6 +187,13 @@ describe("trader dashboard service", () => {
       expect(sql).toContain("MIN(CASE WHEN s.status = 'DONE' THEN s.return_pct END) AS worst");
       // rule 은 장마감 뒤
       expect(sql).toContain("FIELD(g.horizon, '5m', '15m', '30m', 'close', 'rule', 'rule15m')");
+      // 날짜 묶음 t값: 거래일별 순수익 평균(매수 5분~장마감만 − 비용) → 그 평균 / (표준편차 / √거래일), 2일 이상·표준편차 > 0
+      expect(sql).toContain(
+        "AVG(CASE WHEN s.action = 'BUY' AND s.horizon NOT IN ('rule', 'rule15m') THEN s.return_pct - c.cost ELSE s.return_pct END) AS r"
+      );
+      expect(sql).toContain("GROUP BY s.strategy_id, s.action, s.horizon, s.kd");
+      expect(sql).toContain("CASE WHEN dg.days >= 2 AND dg.dsd > 0 THEN CAST(dg.m / (dg.dsd / SQRT(dg.days)) AS DECIMAL(12,4)) END AS day_t");
+      expect(sql).toContain("LEFT JOIN dg ON dg.strategy_id = g.strategy_id AND dg.action = g.action AND dg.horizon = g.horizon");
     });
 
     it("maps the new fields as decimal strings (SELL rows keep null net)", async () => {
@@ -196,7 +203,7 @@ describe("trader dashboard service", () => {
               {
                 strategy_id: "intraday_score", action: "BUY", horizon: "30m", n: 18, avg_ret: "0.0012000000", win_rate: "0.5556",
                 avg_mfe: "0.004", avg_mae: "-0.003", pending: 2, sd: "0.00800000", worst: "-0.021000",
-                cost_pct: "0.0031000000", net_avg: "-0.0019000000", net_win: "0.3333", t_stat: "-1.0076",
+                cost_pct: "0.0031000000", net_avg: "-0.0019000000", net_win: "0.3333", t_stat: "-1.0076", days: 7, day_t: "-0.5123",
                 baseline: "0.000300000000", baseline_n: 4321, edge: "0.000900000000",
               },
               {
@@ -214,7 +221,7 @@ describe("trader dashboard service", () => {
       const [buy, rule, sell] = await svc.getPerformance();
       expect(buy).toMatchObject({
         horizon: "30m", count: 18, costPct: "0.0031000000", netAvgReturnPct: "-0.0019000000", netWinRate: "0.3333",
-        stdevPct: "0.00800000", worstPct: "-0.021000", tStat: "-1.0076", baselinePct: "0.000300000000", baselineCount: "4321",
+        stdevPct: "0.00800000", worstPct: "-0.021000", tStat: "-1.0076", days: 7, dayTStat: "-0.5123", baselinePct: "0.000300000000", baselineCount: "4321",
         edgePct: "0.000900000000",
       });
       expect(rule).toMatchObject({ horizon: "rule", costPct: null, netAvgReturnPct: "-0.0021000000", baselinePct: null, edgePct: null });

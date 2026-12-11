@@ -432,6 +432,18 @@ async function loadPerformance(days: PerformanceDays): Promise<TraderPerformance
       FROM sig s CROSS JOIN c
      GROUP BY s.strategy_id, s.action, s.horizon
   ),
+  dd AS (
+    SELECT s.strategy_id, s.action, s.horizon, s.kd,
+           AVG(CASE WHEN s.action = 'BUY' AND s.horizon NOT IN ${RULE_HORIZONS} THEN s.return_pct - c.cost ELSE s.return_pct END) AS r
+      FROM sig s CROSS JOIN c
+     WHERE s.status = 'DONE'
+     GROUP BY s.strategy_id, s.action, s.horizon, s.kd
+  ),
+  dg AS (
+    SELECT strategy_id, action, horizon, COUNT(*) AS days, AVG(r) AS m,
+           CAST(STDDEV_SAMP(r) AS DECIMAL(20,8)) AS dsd
+      FROM dd GROUP BY strategy_id, action, horizon
+  ),
   sig_days AS (
     SELECT DISTINCT strategy_id, symbol, kd FROM sig
      WHERE action = 'BUY' AND horizon IN ('5m', '15m', '30m', 'close')
@@ -443,10 +455,13 @@ SELECT g.strategy_id, g.action, g.horizon, g.n, g.avg_ret, g.win_rate, g.avg_mfe
        CASE WHEN g.n >= 2 AND g.sd > 0
             THEN CAST((CASE WHEN g.action = 'BUY' THEN ${NET_AVG} ELSE g.avg_ret END) / (g.sd / SQRT(g.n)) AS DECIMAL(12,4))
        END AS t_stat,
+       COALESCE(dg.days, 0) AS days,
+       CASE WHEN dg.days >= 2 AND dg.dsd > 0 THEN CAST(dg.m / (dg.dsd / SQRT(dg.days)) AS DECIMAL(12,4)) END AS day_t,
        base.baseline, base.cnt AS baseline_n,
        g.avg_ret - base.baseline AS edge
   FROM g
   CROSS JOIN c
+  LEFT JOIN dg ON dg.strategy_id = g.strategy_id AND dg.action = g.action AND dg.horizon = g.horizon
   LEFT JOIN base ON g.action = 'BUY' AND base.strategy_id = g.strategy_id AND base.horizon = g.horizon
  ORDER BY g.strategy_id, g.action, FIELD(g.horizon, '5m', '15m', '30m', 'close', 'rule', 'rule15m')`,
     days === "all" ? costParams : [...costParams, days]
@@ -467,6 +482,8 @@ SELECT g.strategy_id, g.action, g.horizon, g.n, g.avg_ret, g.win_rate, g.avg_mfe
     stdevPct: str(r.sd),
     worstPct: str(r.worst),
     tStat: str(r.t_stat),
+    days: Number(r.days ?? 0),
+    dayTStat: str(r.day_t),
     baselinePct: str(r.baseline),
     baselineCount: str(r.baseline_n),
     edgePct: str(r.edge),

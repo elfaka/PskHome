@@ -15,6 +15,7 @@ import SettingsPanel from "./SettingsPanel";
 import StatusBar from "./StatusBar";
 import { StepUpProvider } from "./stepUp";
 import { Section } from "./ui";
+import { BreadthSection, UniversePerfSection } from "./measures";
 import { VolTargetSection } from "./voltarget";
 
 /**
@@ -204,6 +205,8 @@ export default function TraderDashboard({
                 </Section>
                 {/* 상태를 받기 전(undefined)은 "불러오는 중", 받았는데 기록이 없으면(null) 빈 상태 */}
                 <VolTargetSection vt={status.data ? (status.data.voltarget ?? null) : undefined} />
+                <UniversePerfSection up={status.data ? (status.data.universePerf ?? null) : undefined} />
+                <BreadthSection br={status.data ? (status.data.breadth ?? null) : undefined} />
               </>
             )}
             {tab === "trades" && <TradesPanel summary={s} />}

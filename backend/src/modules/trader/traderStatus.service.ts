@@ -2,10 +2,14 @@ import { traderQuery, utcIso } from "./traderDb.js";
 import type {
   TraderActivity,
   TraderAlert,
+  TraderBreadth,
+  TraderBreadthTrade,
   TraderEquity,
   TraderSettingsState,
   TraderStatus,
   TraderStrategyRow,
+  TraderUniversePerf,
+  TraderUniversePerfDay,
   TraderVolTarget,
   TraderVolTargetStats,
 } from "./trader.types.js";
@@ -74,7 +78,7 @@ export function isMarketHours(now: Date): boolean {
 async function states(): Promise<Map<string, { value: Json | null; updatedAt: string | null; updatedBy: string | null }>> {
   const rows = await traderQuery<Row>(
     "SELECT `key`, `value`, updated_at, updated_by FROM engine_state WHERE `key` IN " +
-      "('heartbeat', 'killswitch', 'strategy_switches', 'settings', 'settings_effective', 'universe', 'voltarget')"
+      "('heartbeat', 'killswitch', 'strategy_switches', 'settings', 'settings_effective', 'universe', 'voltarget', 'breadth', 'universe_perf')"
   );
   return new Map(
     rows.map((r) => [
@@ -238,6 +242,98 @@ export function volTargetState(doc: Json | null): TraderVolTarget | null {
   };
 }
 
+export const BREADTH_OUTCOMES_MAX = 30;
+export const UNIVERSE_PERF_DAYS_MAX = 20;
+
+function breadthTrade(v: unknown): TraderBreadthTrade | null {
+  const t = obj(v);
+  if (!t || (t.status !== "DONE" && t.status !== "PENDING")) return null;
+  return { status: t.status, exitDate: day(t.exit_date), ret: dec(t.ret) };
+}
+
+/** 시장 폭 그림자 기록 (engine_state `breadth`, 엔진 `trader/src/trader/breadth.py`) — 400일 기록 중 최근 값·신호 뒤 성과만 내려보낸다 */
+export function breadthState(doc: Json | null): TraderBreadth | null {
+  const d = obj(doc);
+  if (!d) return null;
+  const latest = obj(d.latest);
+  const holds = (Array.isArray(d.holds) ? d.holds : []).map(int).filter((h): h is number => h != null);
+  const outcomes = (Array.isArray(d.outcomes) ? d.outcomes : [])
+    .map(obj)
+    .filter((o): o is Json => o != null && day(o.date) != null)
+    .map((o) => ({
+      date: day(o.date) as string,
+      ratio: dec(o.ratio),
+      entryDate: day(o.entry_date),
+      status: o.status === "NO_DATA" ? ("NO_DATA" as const) : ("OK" as const),
+      trades: Object.fromEntries(holds.map((h) => [String(h), breadthTrade(o[`r${h}`])])),
+    }))
+    .slice(-BREADTH_OUTCOMES_MAX);
+  const base = obj(d.baseline) ?? {};
+  return {
+    checked: day(d.checked),
+    at: iso(d.at),
+    threshold: dec(d.threshold),
+    latest: latest
+      ? {
+          date: day(latest.date),
+          ratio: dec(latest.ratio),
+          oversold: int(latest.oversold),
+          total: int(latest.total),
+          signal: latest.signal === true,
+        }
+      : null,
+    holds,
+    outcomes,
+    baseline: Object.fromEntries(
+      holds.map((h) => {
+        const b = obj(base[`r${h}`]);
+        return [String(h), { avg: dec(b?.avg), n: int(b?.n) ?? 0 }];
+      })
+    ),
+  };
+}
+
+/** 종목 선정 효과 (engine_state `universe_perf`, 엔진 `trader/src/trader/universe_perf.py`) */
+export function universePerfState(doc: Json | null): TraderUniversePerf | null {
+  const d = obj(doc);
+  if (!d) return null;
+  const s = obj(d.stats) ?? {};
+  const days = (Array.isArray(d.days) ? d.days : [])
+    .map(obj)
+    .filter((x): x is Json => x != null && day(x.date) != null)
+    .map(
+      (x): TraderUniversePerfDay => ({
+        date: day(x.date) as string,
+        status: x.status === "OK" ? "OK" : "NO_DATA",
+        reason: str(x.reason),
+        n: int(x.n),
+        avg: dec(x.avg),
+        bench: dec(x.bench),
+        excess: dec(x.excess),
+        symbols: (Array.isArray(x.symbols) ? x.symbols : [])
+          .map(obj)
+          .filter((y): y is Json => y != null && typeof y.symbol === "string")
+          .map((y) => ({ symbol: String(y.symbol), ret: dec(y.ret) })),
+      })
+    )
+    .slice(-UNIVERSE_PERF_DAYS_MAX);
+  return {
+    checked: day(d.checked),
+    at: iso(d.at),
+    bench: typeof d.bench === "string" && d.bench ? d.bench : "069500",
+    stats: {
+      days: int(s.days) ?? 0,
+      avgExcess: dec(s.avg_excess),
+      sd: dec(s.sd),
+      t: dec(s.t),
+      winRate: dec(s.win_rate),
+      avg: dec(s.avg),
+      bench: dec(s.bench),
+    },
+    days,
+  };
+}
+
 export async function getStatus(now = new Date()): Promise<TraderStatus> {
   const st = await states();
   const hb = st.get("heartbeat")?.value ?? null;
@@ -318,6 +414,8 @@ export async function getStatus(now = new Date()): Promise<TraderStatus> {
     settings,
     universe: universeState(st.get("universe")?.value ?? null, settings),
     voltarget: volTargetState(st.get("voltarget")?.value ?? null),
+    breadth: breadthState(st.get("breadth")?.value ?? null),
+    universePerf: universePerfState(st.get("universe_perf")?.value ?? null),
     alerts,
   };
 }
