@@ -202,3 +202,29 @@ def test_instance_lock_is_exclusive(mysql_url: str) -> None:
         b.release()
         e1.dispose()
         e2.dispose()
+
+
+def test_universe_selections_and_session_prices(store: SqlTradingStore) -> None:
+    """종목 선정 효과 측정용 조회: 선정 기록(시각순)과 구간 안 첫·마지막 체결."""
+    store.record_risk_event(
+        "UNIVERSE_SELECTED", T0, detail={"date": "2026-11-26", "symbols": ["005930", "000660"]}
+    )
+    store.record_risk_event("HALT", T0 + timedelta(minutes=1), detail={"reason": "x"})
+    store.record_risk_event(
+        "UNIVERSE_SELECTED", T0 + timedelta(minutes=2), detail={"date": "2026-11-26", "symbols": ["035420"]}
+    )
+    sel = store.universe_selections(T0 - timedelta(days=1))
+    assert [d["symbols"] for _, d in sel] == [["005930", "000660"], ["035420"]]
+    assert sel[0][0] == T0
+    assert store.universe_selections(T0 + timedelta(minutes=3)) == []
+
+    store.record_quotes(
+        [
+            Quote("000660", T0 + timedelta(minutes=i), Decimal(100 + i), Decimal(1), source="synthetic")
+            for i in range(5)
+        ],
+        T0,
+    )
+    got = store.session_prices("000660", T0 + timedelta(minutes=1), T0 + timedelta(minutes=4))
+    assert got == (T0 + timedelta(minutes=1), Decimal(101), T0 + timedelta(minutes=3), Decimal(103))
+    assert store.session_prices("000660", T0 + timedelta(hours=1), T0 + timedelta(hours=2)) is None

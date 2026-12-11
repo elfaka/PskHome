@@ -66,6 +66,7 @@ from trader.storage.db import InstanceLock
 from trader.storage.store import TradingStore
 from trader.strategy.base import ORDER_ACTIONS, Decision, MarketView, PortfolioView, Strategy
 from trader.universe import UniverseController
+from trader.universe_perf import UniversePerfRecorder
 from trader.voltarget import Costs, VolTargetRecorder
 
 log = logging.getLogger(__name__)
@@ -129,6 +130,7 @@ class Engine:
         candles: Callable[[str], Awaitable[list[Bar]]] | None = None,
         breadth: BreadthRecorder | None = None,
         voltarget: VolTargetRecorder | None = None,
+        universe_perf: UniversePerfRecorder | None = None,
     ) -> None:
         if sum(1 for s in strategies if not s.shadow) > 1:
             raise ValueError("주문하는 전략은 하나만 둘 수 있다")
@@ -160,8 +162,12 @@ class Engine:
         self._breadth_task: asyncio.Task[object] | None = None
         self.voltarget = voltarget
         self._voltarget_task: asyncio.Task[object] | None = None
+        self.universe_perf = universe_perf
+        self._universe_perf_task: asyncio.Task[object] | None = None
         if voltarget is not None:
             voltarget.costs = self._voltarget_costs
+        if breadth is not None:
+            breadth.costs = self._voltarget_costs  # 같은 ETF 매매 비용 (수수료 + 슬리피지, 거래세 0)
         self.indicators: defaultdict[str, IndicatorBook] = defaultdict(IndicatorBook)
         self.positions: dict[str, Decimal] = {}
         self.protect: dict[str, _Protect] = {}
@@ -238,7 +244,11 @@ class Engine:
             self._safe_risk_event("ENGINE_ERROR", {"err": repr(e)[:500]})
             code = EXIT_FATAL
         finally:
-            side = [x for x in (self._breadth_task, self._voltarget_task) if x is not None]
+            side = [
+                x
+                for x in (self._breadth_task, self._voltarget_task, self._universe_perf_task)
+                if x is not None
+            ]
             tasks = [watch_task, exec_task, ctx_task, *side]
             for t in tasks:
                 t.cancel()
@@ -251,6 +261,9 @@ class Engine:
             if self.voltarget is not None:
                 with contextlib.suppress(Exception):
                     await self.voltarget.close()
+            if self.universe_perf is not None:
+                with contextlib.suppress(Exception):
+                    await self.universe_perf.close()
             self._flush_quotes()
             await self.broker.close()
             if self.lock is not None:
@@ -883,6 +896,7 @@ class Engine:
             await self._refresh_universe()
             self._maybe_breadth()
             self._maybe_voltarget()
+            self._maybe_universe_perf()
             self._heartbeat()
 
     def _maybe_breadth(self) -> None:
@@ -900,6 +914,14 @@ class Engine:
         now = self.clock.now()
         if self.voltarget.due(now):
             self._voltarget_task = asyncio.create_task(self.voltarget.run(now), name="voltarget")
+
+    def _maybe_universe_perf(self) -> None:
+        """장 마감 뒤 하루 한 번 종목 선정 효과를 기록한다 (측정만). 실패는 기록기 안에서 끝난다."""
+        if self.universe_perf is None:
+            return
+        now = self.clock.now()
+        if self.universe_perf.due(now):
+            self._universe_perf_task = asyncio.create_task(self.universe_perf.run(now), name="universe_perf")
 
     def _voltarget_costs(self) -> Costs:
         """ETF 비중 조정 비용 — 수수료 + 슬리피지 (주식형 ETF 는 거래세 0)."""

@@ -143,6 +143,10 @@ class TradingStore(Protocol):
         detail: dict[str, Any] | None = None,
     ) -> None: ...
     def get_engine_state(self, key: str) -> dict[str, Any] | None: ...
+    def universe_selections(self, since: datetime) -> list[tuple[datetime, dict[str, Any]]]: ...
+    def session_prices(
+        self, symbol: str, start: datetime, end: datetime
+    ) -> tuple[datetime, Decimal, datetime, Decimal] | None: ...
     def set_engine_state(self, key: str, value: dict[str, Any], now: datetime, by: str) -> None: ...
     def get_daily_start_equity(self, account_id: int, trade_date: date) -> Decimal | None: ...
     def set_daily_start_equity(
@@ -809,6 +813,37 @@ class SqlTradingStore:
             )
 
     # ── 엔진 상태(킬스위치 등) ───────────────────────────────────────────
+
+    def universe_selections(self, since: datetime) -> list[tuple[datetime, dict[str, Any]]]:
+        """since 이후 자동 종목 선정 기록 (risk_events UNIVERSE_SELECTED, 시각순)."""
+        ev = m.risk_events
+        with self._engine.connect() as c:
+            rows = c.execute(
+                select(ev.c.ts, ev.c.detail)
+                .where(and_(ev.c.kind == "UNIVERSE_SELECTED", ev.c.ts >= to_db(since)))
+                .order_by(ev.c.ts, ev.c.id)
+            ).all()
+        out: list[tuple[datetime, dict[str, Any]]] = []
+        for r in rows:
+            detail = json.loads(r.detail) if isinstance(r.detail, str) else r.detail
+            if isinstance(detail, dict):
+                out.append((from_db(r.ts), dict(detail)))
+        return out
+
+    def session_prices(
+        self, symbol: str, start: datetime, end: datetime
+    ) -> tuple[datetime, Decimal, datetime, Decimal] | None:
+        """[start, end) 안의 첫 체결(시각·가격)과 마지막 체결 (엔진 quotes 기록). 없으면 None."""
+        q = m.quotes
+        cond = and_(q.c.symbol == symbol, q.c.ts >= to_db(start), q.c.ts < to_db(end))
+        with self._engine.connect() as c:
+            first = c.execute(select(q.c.ts, q.c.price).where(cond).order_by(q.c.ts, q.c.id).limit(1)).first()
+            last = c.execute(
+                select(q.c.ts, q.c.price).where(cond).order_by(q.c.ts.desc(), q.c.id.desc()).limit(1)
+            ).first()
+        if first is None or last is None:
+            return None
+        return from_db(first.ts), first.price, from_db(last.ts), last.price
 
     def get_engine_state(self, key: str) -> dict[str, Any] | None:
         with self._engine.connect() as c:

@@ -203,3 +203,82 @@ async def test_engine_starts_the_recorder_as_its_own_task() -> None:
     assert len(calls) == 1
     eng._maybe_breadth()  # due 가 False 면 띄우지 않는다
     assert len(calls) == 1
+
+
+# ── 신호 뒤 성과 (069500 다음 날 시가 매수 → 5·40거래일 뒤 종가) ─────────────
+
+
+def etf_bars(days: list[date]) -> list[Any]:
+    from trader.voltarget import DayBar
+
+    return [DayBar(d, Decimal(1000 + i * 10), Decimal(1000 + i * 10 + 5)) for i, d in enumerate(days)]
+
+
+def test_outcomes_follow_validation_trade_and_keep_finished_ones() -> None:
+    from trader.breadth import baseline, outcomes
+    from trader.voltarget import Costs
+
+    days = weekdays(60)
+    etf = etf_bars(days)
+    costs = Costs(buy=Decimal("0.001"), sell=Decimal("0.002"))
+    history = [
+        {"date": days[2].isoformat(), "ratio": "0.3500"},
+        {"date": days[3].isoformat(), "ratio": "0.2000"},  # 기준 미만 — 신호 아님
+        {"date": days[30].isoformat(), "ratio": "0.3000"},  # 40일은 아직
+    ]
+    out = outcomes(history, etf, costs)
+    assert [o["date"] for o in out] == [days[2].isoformat(), days[30].isoformat()]
+    first = out[0]
+    assert first["entry_date"] == days[3].isoformat() and first["entry"] == "1030"
+    want5 = etf[7].close * (1 - costs.sell) / (etf[3].open * (1 + costs.buy)) - 1
+    assert first["r5"] == {
+        "status": "DONE",
+        "exit_date": days[7].isoformat(),
+        "ret": format(want5.quantize(Decimal("0.000001")), "f"),
+    }
+    assert first["r40"]["status"] == "DONE" and first["r40"]["exit_date"] == days[42].isoformat()
+    assert out[1]["r5"]["status"] == "DONE" and out[1]["r40"] == {"status": "PENDING"}
+    # 다 끝난 것은 ETF 페이지에서 밀려나도 이전 값 그대로, 안 끝난 것은 데이터가 없으면 NO_DATA 가 아니라 이전 값 유지
+    later = outcomes(history, etf[40:], costs, prev=out)
+    assert later[0] == first
+    assert later[1]["r40"]["status"] in ("PENDING", "DONE")
+    base = baseline(etf, days[2], costs)
+    assert base["r5"]["n"] == len([i for i in range(2, 60) if i + 5 < 60])
+    assert base["r40"]["n"] == len([i for i in range(2, 60) if i + 40 < 60])
+
+
+async def test_recorder_saves_outcomes_with_engine_costs() -> None:
+    from trader.voltarget import Costs
+
+    days = weekdays(90)
+    etf_candles = [
+        {
+            "time": f"{d.isoformat()}T00:00:00.000+09:00",
+            "open": str(1000 + i),
+            "close": str(1001 + i),
+            "volume": "5",
+        }
+        for i, d in enumerate(days)
+    ]
+
+    class WithEtf(FakeClient):
+        async def history(
+            self, symbol: str, before: str | None = None, *, index: bool = False, interval: str = "1m"
+        ) -> tuple[list[dict[str, Any]], None]:
+            if symbol == "069500":
+                return etf_candles, None
+            return await super().history(symbol, before, index=index, interval=interval)
+
+    store = MagicMock()
+    prev_day = days[-46].isoformat()
+    store.get_engine_state.return_value = {
+        "history": [{"date": prev_day, "oversold": 20, "total": 60, "ratio": "0.3333"}]
+    }
+    rec = BreadthRecorder(store, WithEtf(market(60, 0.4, days)), costs=lambda: Costs(Decimal(0), Decimal(0)))  # type: ignore[arg-type]
+    await rec.run(at_kst(days[-1], 20, 40))
+    doc = store.set_engine_state.call_args.args[1]
+    assert doc["holds"] == [5, 40]
+    by = {o["date"]: o for o in doc["outcomes"]}
+    assert by[prev_day]["r5"]["status"] == "DONE" and by[prev_day]["r40"]["status"] == "DONE"
+    assert by[days[-1].isoformat()]["r5"] == {"status": "PENDING"}  # 오늘 신호
+    assert doc["baseline"]["r5"]["n"] > 0

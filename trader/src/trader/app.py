@@ -32,6 +32,7 @@ from trader.strategy.base import Strategy
 from trader.strategy.intraday_score import IntradayScore
 from trader.strategy.ma_cross import MovingAverageCross
 from trader.universe import UniverseController, UniverseSelector
+from trader.universe_perf import UniversePerfRecorder
 from trader.voltarget import VolTargetRecorder
 
 log = logging.getLogger(__name__)
@@ -229,6 +230,7 @@ def build_engine(
         # 시장 폭 그림자 기록 — 실시세(stocksim)일 때만. 주문과 무관하다
         breadth=BreadthRecorder(store, stocksim_client(s)) if s.feed == "stocksim" else None,
         voltarget=VolTargetRecorder(store, stocksim_client(s)) if s.feed == "stocksim" else None,
+        universe_perf=UniversePerfRecorder(store, stocksim_client(s)) if s.feed == "stocksim" else None,
     )
 
 
