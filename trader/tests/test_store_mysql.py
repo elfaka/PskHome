@@ -228,3 +228,33 @@ def test_universe_selections_and_session_prices(store: SqlTradingStore) -> None:
     got = store.session_prices("000660", T0 + timedelta(minutes=1), T0 + timedelta(minutes=4))
     assert got == (T0 + timedelta(minutes=1), Decimal(101), T0 + timedelta(minutes=3), Decimal(103))
     assert store.session_prices("000660", T0 + timedelta(hours=1), T0 + timedelta(hours=2)) is None
+
+
+def test_book_snapshot_one_row_per_bar(store: SqlTradingStore, db_engine: Engine) -> None:
+    """1분봉마다 호가 요약 한 행 — 같은 봉을 다시 쓰면 처음 것이 남는다."""
+    from trader.domain import BookLevel, OrderBook
+
+    def book(qty: int) -> OrderBook:
+        return OrderBook(
+            received_at=T0 + timedelta(seconds=61),
+            bids=(BookLevel(Decimal(9990), Decimal(qty)), BookLevel(Decimal(9980), Decimal(2))),
+            asks=(BookLevel(Decimal(10010), Decimal(3)),),
+            ts=T0 + timedelta(seconds=60),
+        )
+
+    store.record_book_snapshot("005930", 60, T0, book(5))
+    store.record_book_snapshot("005930", 60, T0, book(99))
+    with db_engine.connect() as c:
+        rows = c.execute(
+            text("SELECT bid1, ask1, bid1_qty, bid5_qty, ask10_qty, book_ts, received_at FROM book_snapshots")
+        ).all()
+    assert len(rows) == 1
+    r = rows[0]
+    assert (r.bid1, r.ask1, r.bid1_qty, r.bid5_qty, r.ask10_qty) == (
+        Decimal(9990),
+        Decimal(10010),
+        Decimal(5),
+        Decimal(7),
+        Decimal(3),
+    )
+    assert r.book_ts == (T0 + timedelta(seconds=60)).replace(tzinfo=None)

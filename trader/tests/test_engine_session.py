@@ -134,3 +134,68 @@ def test_warm_up_uses_regular_session_bars_only() -> None:
     eng._feed_history("005930", pre + regular)
     snap = eng.indicators["005930"].last
     assert snap is not None and snap.vwap == Decimal(70000)  # 프리마켓 90,000 원이 섞이지 않았다
+
+
+def book_quote(ts: datetime, price: int = 70000) -> Quote:
+    from trader.domain import BookLevel, OrderBook
+
+    book = OrderBook(
+        received_at=ts,
+        bids=(BookLevel(Decimal(price - 100), Decimal(50)),),
+        asks=(BookLevel(Decimal(price + 100), Decimal(50)),),
+    )
+    return Quote("005930", ts, Decimal(price), Decimal(10), source="test", book=book)
+
+
+async def test_book_snapshot_is_recorded_per_completed_bar() -> None:
+    eng, _ = make_engine()
+    store: Any = eng.store
+    for i in range(3):
+        await eng._on_quote(book_quote(DAY.replace(hour=9) + timedelta(minutes=i, seconds=3)))
+    calls = store.record_book_snapshot.call_args_list
+    # 봉 2개 완성 (09:00·09:01) — 각 봉을 완성한 체결의 호가
+    assert [c.args[:3] for c in calls] == [
+        ("005930", 60, DAY.replace(hour=9)),
+        ("005930", 60, DAY.replace(hour=9, minute=1)),
+    ]
+
+
+async def test_book_snapshot_failure_does_not_stop_the_bar() -> None:
+    eng, _ = make_engine()
+    store: Any = eng.store
+    store.record_book_snapshot.side_effect = RuntimeError("db down")
+    for i in range(3):
+        await eng._on_quote(book_quote(DAY.replace(hour=9) + timedelta(minutes=i, seconds=3)))
+    assert len(eng.judged) == 2  # type: ignore[attr-defined]  # 판단 단계까지 갔다
+
+
+async def test_buy_decision_records_book_cost() -> None:
+    from trader.strategy.base import Decision
+
+    eng, _ = make_engine()
+    store: Any = eng.store
+    t = DAY.replace(hour=9, minute=5, second=3)
+    eng.clock.advance_to(t)  # type: ignore[attr-defined]
+    eng.quotes["005930"] = book_quote(t)
+    store.insert_decision.side_effect = RuntimeError("여기서 멈춘다")
+    slot = eng.strategies[0]
+    bar_ts = DAY.replace(hour=9, minute=4)
+    await eng._run_strategy(
+        slot,
+        bar_ts,
+        bar_ts + timedelta(minutes=1),
+        "005930",
+        Decimal(70000),
+        Decision("BUY", "t", qty=Decimal(10)),
+    )
+    inputs = store.insert_decision.call_args.kwargs["inputs"]
+    assert inputs["signal_qty"] == Decimal(10)
+    b = inputs["book"]
+    assert b["amount"] == Decimal(700_000) and b["half_spread_bp"] == Decimal("14.2857")
+    assert b["full"] is True and b["level1"] is True and b["age_s"] == Decimal("0.000")
+
+    # 매수가 아니면 호가 비용을 넣지 않는다
+    await eng._run_strategy(
+        slot, bar_ts, bar_ts + timedelta(minutes=1), "005930", Decimal(70000), Decision("HOLD", "t")
+    )
+    assert "book" not in store.insert_decision.call_args.kwargs["inputs"]

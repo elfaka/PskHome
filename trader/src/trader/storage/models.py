@@ -34,7 +34,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.mysql import DATETIME
 
 # 엔진이 기대하는 마이그레이션 버전. 새 마이그레이션을 추가하면 함께 올린다 (테스트가 head 와 비교한다)
-SCHEMA_REVISION = "0003"
+SCHEMA_REVISION = "0004"
 
 metadata = MetaData(
     naming_convention={
@@ -176,6 +176,26 @@ bars = Table(
     Column("close", Amount(), nullable=False),
     Column("volume", Qty(), nullable=False),
     PrimaryKeyConstraint("symbol", "interval_s", "start_ts"),
+)
+
+# 0004: 1분봉마다 호가 요약 (측정·학습 데이터 — 판단·주문과 무관). 봉이 완성된 체결을 받은 폴링의 호가다
+book_snapshots = Table(
+    "book_snapshots",
+    metadata,
+    Column("symbol", String(16), nullable=False),
+    Column("interval_s", Integer, nullable=False),
+    Column("bar_ts", Ts(), nullable=False),  # 봉 시작 시각
+    Column("received_at", Ts(), nullable=False),  # 엔진이 호가를 받은 시각
+    Column("book_ts", Ts(), nullable=True),  # 공급부가 준 호가 시각
+    Column("bid1", Amount(), nullable=True),
+    Column("ask1", Amount(), nullable=True),
+    Column("bid1_qty", Qty(), nullable=True),
+    Column("ask1_qty", Qty(), nullable=True),
+    Column("bid5_qty", Qty(), nullable=True),
+    Column("ask5_qty", Qty(), nullable=True),
+    Column("bid10_qty", Qty(), nullable=True),
+    Column("ask10_qty", Qty(), nullable=True),
+    PrimaryKeyConstraint("symbol", "interval_s", "bar_ts"),
 )
 
 strategy_decisions = Table(

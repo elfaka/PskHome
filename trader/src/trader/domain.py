@@ -51,6 +51,30 @@ def _check_ts(ts: datetime) -> None:
 
 
 @dataclass(frozen=True, slots=True)
+class BookLevel:
+    price: Decimal
+    qty: Decimal
+
+
+@dataclass(frozen=True, slots=True)
+class OrderBook:
+    """호가 한 장. bids·asks 모두 최우선 호가부터 (매수는 높은 가격부터, 매도는 낮은 가격부터).
+
+    측정·학습 데이터용이다 — 판단·주문은 Quote.bid/ask 만 쓴다.
+    """
+
+    received_at: datetime
+    bids: tuple[BookLevel, ...]
+    asks: tuple[BookLevel, ...]
+    ts: datetime | None = None  # 공급부가 준 호가 시각 (없을 수 있다)
+
+    def __post_init__(self) -> None:
+        _check_ts(self.received_at)
+        if self.ts is not None:
+            _check_ts(self.ts)
+
+
+@dataclass(frozen=True, slots=True)
 class Quote:
     """체결 시세 1건(틱). volume 은 이 틱에서 거래된 수량."""
 
@@ -61,6 +85,8 @@ class Quote:
     bid: Decimal | None = None
     ask: Decimal | None = None
     source: str = "unknown"
+    # 이 체결을 받은 폴링의 호가 (stocksim 만). 기록·측정용
+    book: OrderBook | None = None
 
     def __post_init__(self) -> None:
         _check_ts(self.ts)

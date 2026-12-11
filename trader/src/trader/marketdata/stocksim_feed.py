@@ -18,7 +18,7 @@ from datetime import datetime, time
 from decimal import Decimal
 
 from trader.clock import Clock, to_kst
-from trader.domain import Quote
+from trader.domain import BookLevel, OrderBook, Quote
 from trader.marketdata.stocksim_client import StockSimClient, StockSimError, dec, parse_ts
 
 log = logging.getLogger(__name__)
@@ -31,6 +31,25 @@ def best_bid_ask(book: dict[str, object]) -> tuple[Decimal | None, Decimal | Non
     # asks 는 높은 가격순 → 최우선 매도호가는 마지막
     ask = dec(asks[-1]["price"]) if isinstance(asks, list) and asks else None
     return bid, ask
+
+
+def _levels(raw: object) -> tuple[BookLevel, ...]:
+    if not isinstance(raw, list):
+        raise StockSimError("호가 형식 오류")
+    return tuple(BookLevel(dec(lv["price"]), dec(lv["volume"])) for lv in raw)
+
+
+def parse_book(book: dict[str, object], received_at: datetime) -> OrderBook | None:
+    """호가 전체 (측정·학습용). 형식이 틀리면 None — 시세 폴링은 그대로 간다."""
+    try:
+        bids = _levels(book.get("bids") or [])
+        # asks 는 높은 가격순으로 온다 → 최우선(낮은 가격)부터로 뒤집는다
+        asks = tuple(reversed(_levels(book.get("asks") or [])))
+        raw_ts = book.get("timestamp")
+        ts = parse_ts(raw_ts) if raw_ts else None
+        return OrderBook(received_at=received_at, bids=bids, asks=asks, ts=ts)
+    except (StockSimError, KeyError, TypeError, ArithmeticError, ValueError):
+        return None
 
 
 class _Cursor:
@@ -118,6 +137,7 @@ class StockSimFeed:
                     key=lambda x: x[0],
                 )
                 bid, ask = best_bid_ask(book)
+                full_book = parse_book(book, self.clock.now())
             except (StockSimError, KeyError, TypeError, ArithmeticError) as e:
                 self._warn(f"stocksim poll failed for {sym}: {e}")
                 return None
@@ -126,7 +146,7 @@ class StockSimFeed:
             if price <= 0 or volume < 0:
                 self._warn(f"잘못된 체결 무시: {sym} {price} {volume}")
                 continue
-            out.append(Quote(sym, ts, price, volume, bid=bid, ask=ask, source=self.source))
+            out.append(Quote(sym, ts, price, volume, bid=bid, ask=ask, source=self.source, book=full_book))
         return out
 
     async def poll_once(self) -> list[Quote]:

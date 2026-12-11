@@ -17,12 +17,14 @@ from sqlalchemy import Engine, and_, func, insert, select, text, update
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import IntegrityError
 
+from trader.book import book_summary
 from trader.clock import from_db, to_db
 from trader.domain import (
     OPEN_STATUSES,
     AccountBalance,
     Bar,
     Fill,
+    OrderBook,
     OrderRequest,
     OrderState,
     OrderStatus,
@@ -83,6 +85,9 @@ class TradingStore(Protocol):
     def list_open_orders(self, account_id: int) -> list[OrderState]: ...
     def record_quotes(self, quotes: Sequence[Quote], received_at: datetime) -> None: ...
     def record_bar(self, bar: Bar) -> None: ...
+    def record_book_snapshot(
+        self, symbol: str, interval_s: int, bar_ts: datetime, book: OrderBook
+    ) -> None: ...
     def recent_bars(
         self, symbol: str, interval_s: int, limit: int, before: datetime | None = None
     ) -> list[Bar]: ...
@@ -519,6 +524,22 @@ class SqlTradingStore:
                     }
                     for q in quotes
                 ],
+            )
+
+    def record_book_snapshot(self, symbol: str, interval_s: int, bar_ts: datetime, book: OrderBook) -> None:
+        """1분봉마다 호가 요약 한 행. 같은 봉은 처음 것만 남는다 (재시작·중복 호출)."""
+        with self._engine.begin() as c:
+            c.execute(
+                insert(m.book_snapshots)
+                .values(
+                    symbol=symbol,
+                    interval_s=interval_s,
+                    bar_ts=to_db(bar_ts),
+                    received_at=to_db(book.received_at),
+                    book_ts=to_db(book.ts) if book.ts is not None else None,
+                    **book_summary(book),
+                )
+                .prefix_with("IGNORE")
             )
 
     def record_bar(self, bar: Bar) -> None:

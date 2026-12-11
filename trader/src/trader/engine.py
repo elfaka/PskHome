@@ -30,7 +30,9 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
+from typing import Any
 
+from trader.book import buy_cost_inputs
 from trader.breadth import BreadthRecorder
 from trader.broker.base import Broker, OrderNotFound
 from trader.broker.paper import PaperBroker
@@ -483,6 +485,7 @@ class Engine:
             self.health.data_issues.pop(sym, None)
 
         snap = book.add(bar)
+        self._record_book(sym, bar)
         self._evaluate_performance()
 
         try:
@@ -509,6 +512,11 @@ class Engine:
         self, slot: StrategySlot, bar_ts: datetime, bar_end: datetime, sym: str, close: Decimal, d: Decision
     ) -> None:
         strategy = slot.strategy
+        inputs = {**d.inputs, "signal_qty": d.qty}
+        if d.action == "BUY":
+            cost = self._buy_cost(sym, close, d.qty)
+            if cost is not None:
+                inputs["book"] = cost
         try:
             did = self.store.insert_decision(
                 ts=self.clock.now(),
@@ -517,7 +525,7 @@ class Engine:
                 bar_ts=bar_ts,
                 action=d.action,
                 reason=d.reason,
-                inputs={**d.inputs, "signal_qty": d.qty},
+                inputs=inputs,
                 detail={
                     "shadow": slot.shadow,
                     "score": d.score,
@@ -777,6 +785,27 @@ class Engine:
             return None
         need = ATR15_SOURCE_BARS * 60 // interval
         return atr_15m(self.store.recent_bars(sym, interval, need, before=signal_ts), signal_ts)
+
+    def _record_book(self, sym: str, bar: Bar) -> None:
+        """봉이 완성된 체결을 받은 폴링의 호가 요약을 남긴다 (측정·학습용 — 실패해도 판단·주문과 무관)."""
+        q = self.quotes.get(sym)
+        if q is None or q.book is None:
+            return
+        try:
+            self.store.record_book_snapshot(sym, bar.interval_s, bar.start_ts, q.book)
+        except Exception as e:
+            log.warning("book snapshot failed", extra=log_fields(symbol=sym, err=str(e)[:200]))
+
+    def _buy_cost(self, sym: str, close: Decimal, qty: Decimal | None) -> dict[str, Any] | None:
+        """매수 신호 순간 실제 호가로 샀다면 든 비용 (판단 기록 inputs.book). 금액 = 신호 수량 × 종가."""
+        q = self.quotes.get(sym)
+        if q is None or q.book is None:
+            return None
+        try:
+            return buy_cost_inputs(q.book, qty * close if qty else None, self.clock.now())
+        except Exception as e:
+            log.warning("buy cost failed", extra=log_fields(symbol=sym, err=str(e)[:200]))
+            return None
 
     def _insert_rule15m_performance(self, did: int, sym: str, signal_ts: datetime, ref: Decimal) -> None:
         """15분봉 ATR 로 손절·목표를 잡은 "규칙대로" 행 (측정만 — 실패해도 판단·주문에 영향 없음)."""

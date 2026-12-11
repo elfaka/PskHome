@@ -166,3 +166,30 @@ async def test_context_provider_collects_limits_and_survives_errors() -> None:
     assert ctx.provides_price_limits
     assert ctx.kospi_change_rate is None  # 실패한 항목은 비어 있다
     assert ctx.symbols["005930"].upper_limit == Decimal(91000)
+
+
+async def test_quote_carries_full_book_best_first() -> None:
+    be = FakeBackend()
+    be.trades = [{"price": 70200, "volume": 5, "time": ts(0)}]
+    q = (await feed_with(be).poll_once())[0]
+    assert q.book is not None
+    assert [(lv.price, lv.qty) for lv in q.book.asks] == [
+        (Decimal(70200), Decimal(9)),
+        (Decimal(70300), Decimal(5)),
+    ]
+    assert [(lv.price, lv.qty) for lv in q.book.bids] == [
+        (Decimal(70100), Decimal(3)),
+        (Decimal(70000), Decimal(7)),
+    ]
+    assert q.book.ts == NOW and q.book.received_at == NOW
+
+
+def test_bad_book_is_dropped_not_fatal() -> None:
+    from trader.marketdata.stocksim_feed import parse_book
+
+    assert (
+        parse_book({"timestamp": "2026-11-26T10:00:00", "asks": [], "bids": []}, NOW) is None
+    )  # 시간대 없음
+    assert parse_book({"asks": [{"price": 1}], "bids": []}, NOW) is None
+    ok = parse_book({"timestamp": None, "asks": [], "bids": []}, NOW)
+    assert ok is not None and ok.ts is None and ok.asks == ()
