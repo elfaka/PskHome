@@ -8,6 +8,8 @@ trader collect --symbols ...  검증용 1분봉 과거 기록을 data/minutes �
 trader swing backtest --commission-buy ... 일봉 며칠 보유 백테스트, 코스피 대비 (data/swing/<버전>/)
 trader swing breadth --commission-buy ... 시장 폭(과매도 종목 비율) 기준 지수 매수 검증 (data/swing/breadth-<시각>/)
 trader swing factors --commission-buy ... 가격 팩터 4개 월별 5분위 검증 (data/swing/factors-<시각>/)
+trader swing flows --commission-buy ...   F-2 수급 팩터 + F-3 단순 결합 (data/swing/flows-<시각>/)
+trader swing ml --commission-buy ...      F-4 LightGBM 월별 순위 (data/swing/ml-<시각>/)
 trader swing voltarget --commission-buy ... 코스피200 ETF 변동성 타깃팅 vs 단순 보유 (data/swing/voltarget-<시각>/)
 
 운영 설정(수수료·한도 등)은 DB 에 있다 — halt/resume/status 는 trader.env 의 DB 접속 정보만으로 동작한다.
@@ -338,6 +340,62 @@ def cmd_swing_factors(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_swing_flows_ml(args: argparse.Namespace) -> int:
+    """F-2 수급 팩터 + F-3 단순 결합 (`swing flows`) 또는 F-4 LightGBM (`swing ml`)."""
+    from decimal import Decimal
+    from pathlib import Path
+
+    from trader.clock import SystemClock, kst_trade_date
+    from trader.swing.backtest import load_series
+    from trader.swing.costs import LabelParams
+    from trader.swing.daily import read_daily
+
+    p = LabelParams(
+        commission_buy=Decimal(args.commission_buy),
+        commission_sell=Decimal(args.commission_sell),
+        sell_tax=Decimal(args.sell_tax),
+        slippage_bps=Decimal(args.slippage_bps),
+    )
+    etf_path, flow_dir = Path(args.etf_file), Path(args.flows)
+    if not etf_path.exists() or not (flow_dir / "investors").exists():
+        print(f"파일이 없다: {etf_path} 또는 {flow_dir}/investors (trader collect --kind flows)")
+        return 1
+    end_before = None if args.include_today else int(kst_trade_date(SystemClock().now()).strftime("%Y%m%d"))
+    slips = (float(args.slippage_bps), float(args.stress_slippage_bps))
+    series, _ = load_series(Path(args.data), [], etf_path)
+    etf = read_daily(etf_path, etf_path.stem)
+    print(f"일봉 {len(series)}종목 읽음")
+    try:
+        if args.swing_cmd == "flows":
+            from trader.swing import factors
+            from trader.swing.flows import FLOW_NAMES, REFERENCE, combo_markdown, run_flows
+
+            f2, combo = run_flows(
+                series, etf, flow_dir, p, slips=slips, end_before=end_before, progress=print
+            )
+            d = factors.save(
+                Path(args.out),
+                f2,
+                prefix="flows",
+                title="F-2 수급 팩터 검증 (월별 5분위)",
+                labels=FLOW_NAMES,
+                reference=REFERENCE,
+            )
+            with (d / "report.md").open("a", encoding="utf-8") as f:
+                f.write(combo_markdown(combo))
+        else:
+            from trader.swing import ml
+
+            results = ml.run_ml(series, etf, flow_dir, p, slips=slips, end_before=end_before, progress=print)
+            d = ml.save(Path(args.out), results, p, slips)
+    except ValueError as e:
+        print(f"검증하지 않음: {e}")
+        return 1
+    print(f"보고서: {d}")
+    print((d / "report.md").read_text(encoding="utf-8"))
+    return 0
+
+
 def cmd_swing_voltarget(args: argparse.Namespace) -> int:
     from decimal import Decimal
     from pathlib import Path
@@ -491,6 +549,25 @@ def main(argv: list[str] | None = None) -> int:
     fa.add_argument("--start", default="2003-01-01", help="첫 리밸런싱 이후 날짜")
     fa.add_argument("--include-today", action="store_true", help="오늘 봉도 쓴다 (장 마감 뒤에 받았을 때만)")
     fa.add_argument("--out", default="data/swing")
+    for name, help_ in (
+        ("flows", "F-2 수급 팩터 월별 5분위 + F-3 저변동성과 단순 결합 상위 20 (정의·기준 고정)"),
+        ("ml", "F-4 LightGBM 월별 종목 순위 A 가격·B 가격+수급, 앞→뒤 + 최종 확인 (설계·기준 고정)"),
+    ):
+        fm = sw.add_parser(name, help=help_)
+        fm.add_argument("--data", default="data/daily", help="종목 일봉 디렉터리 (stocks/*.csv)")
+        fm.add_argument("--flows", default="data/flows", help="trader collect --kind flows 가 만든 폴더")
+        fm.add_argument(
+            "--etf-file", default="data/etf/stocks/069500.csv", help="비교용 코스피200 ETF 일봉 CSV"
+        )
+        fm.add_argument("--commission-buy", required=True, help="매수 수수료율 (예: 0.00015)")
+        fm.add_argument("--commission-sell", required=True, help="매도 수수료율")
+        fm.add_argument("--sell-tax", required=True, help="매도 거래세율 (예: 0.002)")
+        fm.add_argument("--slippage-bps", required=True, help="슬리피지 (편도 bp)")
+        fm.add_argument("--stress-slippage-bps", default="20", help="합격 판단에 쓰는 슬리피지")
+        fm.add_argument(
+            "--include-today", action="store_true", help="오늘 봉도 쓴다 (장 마감 뒤에 받았을 때만)"
+        )
+        fm.add_argument("--out", default="data/swing")
     vt = sw.add_parser(
         "voltarget", help="3b 코스피200 ETF 변동성 타깃팅 50~100% vs 단순 보유·고정 혼합 (규칙·기준 고정)"
     )
@@ -515,6 +592,8 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_swing_factors(args)
         if args.swing_cmd == "voltarget":
             return cmd_swing_voltarget(args)
+        if args.swing_cmd in ("flows", "ml"):
+            return cmd_swing_flows_ml(args)
         return cmd_swing_backtest(args)
     if args.cmd == "collect":
         setup_logging("INFO", json_output=False, secrets=[])

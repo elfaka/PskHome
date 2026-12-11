@@ -163,7 +163,9 @@ class Cross:
     ret: F
 
 
-def cross_section(stocks: Sequence[StockFactors], p: Period, top: int = UNIVERSE_TOP) -> Cross:
+def cross_section(
+    stocks: Sequence[StockFactors], p: Period, top: int = UNIVERSE_TOP, names: Sequence[str] = FACTORS
+) -> Cross:
     rows: list[tuple[float, str, int, int]] = []
     for k, s in enumerate(stocks):
         i = _at(s, p.rebalance)
@@ -174,14 +176,14 @@ def cross_section(stocks: Sequence[StockFactors], p: Period, top: int = UNIVERSE
     chosen = rows[:top]
     syms: list[str] = []
     rets: list[float] = []
-    vals: dict[str, list[float]] = {f: [] for f in FACTORS}
+    vals: dict[str, list[float]] = {f: [] for f in names}
     for _, sym, k, i in chosen:
         r = period_return(stocks[k], p.entry, p.exit)
         if not math.isfinite(r):
             continue  # E 에 거래하지 않았다 — 사지 못한다
         syms.append(sym)
         rets.append(r)
-        for f in FACTORS:
+        for f in names:
             vals[f].append(float(stocks[k].values[f][i]))
     return Cross(
         syms, {f: np.array(v, dtype=np.float64) for f, v in vals.items()}, np.array(rets, dtype=np.float64)
@@ -270,6 +272,14 @@ def cagr(rets: F, years: float) -> float:
     return float(np.prod(1 + rets) ** (1 / years) - 1)
 
 
+def sharpe(rets: F) -> float:
+    """월 수익의 연환산 샤프 (무위험 이자 0, 평균 / 표준편차 × √12)."""
+    x = rets[np.isfinite(rets)]
+    if len(x) < 3 or float(x.std(ddof=1)) == 0:
+        return math.nan
+    return float(x.mean() / x.std(ddof=1) * math.sqrt(12))
+
+
 def mdd(rets: F) -> float:
     if len(rets) == 0:
         return math.nan
@@ -338,6 +348,7 @@ class FactorResult:
 
 @dataclass(frozen=True)
 class Result:
+    names: tuple[str, ...]
     periods: list[Period]
     factors: list[FactorResult]
     slips: tuple[float, float]
@@ -403,10 +414,14 @@ def run_factors(
     universe_top: int = UNIVERSE_TOP,
     end_before: int | None = None,
     progress: Callable[[str], None] | None = None,
+    names: tuple[str, ...] = FACTORS,
+    stocks: Sequence[StockFactors] | None = None,
 ) -> Result:
+    """names 팩터마다 월별 5분위. stocks 를 주면 그 팩터 값을 쓴다 (없으면 series 로 가격 팩터를 계산한다)."""
     say = progress or (lambda _m: None)
     started = datetime.now(KST).isoformat(timespec="seconds")
-    stocks = [factor_values(clean(d)) for d in series if len(d) > 0]
+    if stocks is None:
+        stocks = [factor_values(clean(d)) for d in series if len(d) > 0]
     stocks = [s for s in stocks if len(s.date) > 0]
     if not stocks:
         raise ValueError("일봉이 없다")
@@ -417,21 +432,21 @@ def run_factors(
         raise ValueError(f"리밸런싱이 {len(ps)}번뿐이다 (24번 이상 필요)")
     etf_f = factor_values(clean(etf))
     keys = [f"{s:g}" for s in slips]
-    runs = {f: FactorRun(top_net={k: [] for k in keys}) for f in FACTORS}
-    books = {f: [Book() for _ in range(QUANTILES)] for f in FACTORS}
+    runs = {f: FactorRun(top_net={k: [] for k in keys}) for f in names}
+    books = {f: [Book() for _ in range(QUANTILES)] for f in names}
     uni_book = Book()
     universe_net: dict[str, list[float]] = {k: [] for k in keys}
     etf_rets: list[float] = []
     sizes: list[int] = []
     for n, per in enumerate(ps):
-        cs = cross_section(stocks, per, universe_top)
+        cs = cross_section(stocks, per, universe_top, names)
         sizes.append(len(cs.symbols))
         g, b, s = uni_book.step(cs.symbols, cs.ret)
         for k, slip in zip(keys, slips, strict=True):
             universe_net[k].append(net_return(g, b, s, p, slip))
         r_etf = period_return(etf_f, per.entry, per.exit)
         etf_rets.append(r_etf if math.isfinite(r_etf) else 0.0)
-        for f in FACTORS:
+        for f in names:
             q = quantile_of(cs.values[f])
             row, cnt = [], []
             for j in range(QUANTILES):
@@ -458,13 +473,14 @@ def run_factors(
         "recent": (f"뒤 기간 ({cut}~)", rebal >= split),
     }
     results = []
-    for f in FACTORS:
+    for f in names:
         st = {
             key: _segment(name, sel, ps, runs[f], universe_net, etf_arr, slips)
             for key, (name, sel) in segs.items()
         }
         results.append(FactorResult(f, st["full"], st["dev"], st["recent"]))
     return Result(
+        names=names,
         periods=ps,
         factors=results,
         slips=slips,
@@ -491,11 +507,19 @@ def _ymd(v: int) -> str:
     return f"{s[:4]}-{s[4:6]}-{s[6:]}"
 
 
-def report_markdown(r: Result) -> str:
+def report_markdown(
+    r: Result,
+    *,
+    title: str = "F-1 가격 팩터 검증 (월별 5분위)",
+    labels: dict[str, str] | None = None,
+    reference: Sequence[str] = (),
+) -> str:
+    """reference 팩터는 표에 남기되 판정하지 않는다 ("참고")."""
+    labels = labels or FACTOR_NAMES
     lo, hi = (f"{s:g}" for s in r.slips)
     first, last = r.periods[0], r.periods[-1]
     out = [
-        "# F-1 가격 팩터 검증 (월별 5분위)",
+        f"# {title}",
         "",
         f"- 기간: 리밸런싱 {_ymd(first.rebalance)} ~ {_ymd(last.rebalance)} ({len(r.periods)}번), 보유 마지막 {_ymd(last.exit)}",
         f"- 대상: 그날 거래·252거래일 이상 기록·60일 평균 거래대금 상위 {r.universe_top} (평균 {np.mean(r.universe_sizes):.0f}종목, 전체 {r.stocks}종목)",
@@ -514,13 +538,13 @@ def report_markdown(r: Result) -> str:
     for fr in r.factors:
         c = fr.checks
         out.append(
-            f"| {FACTOR_NAMES[fr.factor]} | {fr.full.spread_t:.2f} {'✓' if c['t'] else '✗'} "
+            f"| {labels[fr.factor]} | {fr.full.spread_t:.2f} {'✓' if c['t'] else '✗'} "
             f"| {_pct(fr.full.excess)} {'✓' if c['excess_full'] else '✗'} "
             f"| {_pct(fr.dev.excess)} / {_pct(fr.recent.excess)} {'✓' if c['excess_both'] else '✗'} "
-            f"| **{'통과' if fr.passed else '실패'}** |"
+            f"| **{'참고 (판정 안 함)' if fr.factor in reference else '통과' if fr.passed else '실패'}** |"
         )
     for fr in r.factors:
-        out += ["", f"## {FACTOR_NAMES[fr.factor]}", ""]
+        out += ["", f"## {labels[fr.factor]}", ""]
         out += [
             "| 구간 | 개월 | 하위→상위 분위 월평균 (비용 전) | 상위−하위 | t | IC | IC t | 상위 회전율 |",
             "|---|---:|---|---:|---:|---:|---:|---:|",
@@ -554,21 +578,32 @@ def report_markdown(r: Result) -> str:
     return "\n".join(out)
 
 
-def save(out_dir: Path, r: Result) -> Path:
-    d = out_dir / f"factors-{datetime.now(KST).strftime('%Y%m%d-%H%M%S')}"
+def save(
+    out_dir: Path,
+    r: Result,
+    *,
+    prefix: str = "factors",
+    title: str = "F-1 가격 팩터 검증 (월별 5분위)",
+    labels: dict[str, str] | None = None,
+    reference: Sequence[str] = (),
+) -> Path:
+    d = out_dir / f"{prefix}-{datetime.now(KST).strftime('%Y%m%d-%H%M%S')}"
     d.mkdir(parents=True, exist_ok=True)
-    (d / "report.md").write_text(report_markdown(r), encoding="utf-8")
+    (d / "report.md").write_text(
+        report_markdown(r, title=title, labels=labels, reference=reference), encoding="utf-8"
+    )
     summary: dict[str, Any] = {
         "started": r.started,
         "params": r.params,
         "slips": list(r.slips),
         "universe_top": r.universe_top,
         "stocks": r.stocks,
-        "criteria": {"nw_lags": NW_LAGS, "t_min": T_MIN, "split": SPLIT},
+        "criteria": {"nw_lags": NW_LAGS, "t_min": T_MIN},
+        "reference": list(reference),
         "factors": [
             {
                 "factor": fr.factor,
-                "passed": fr.passed,
+                "passed": fr.passed and fr.factor not in reference,
                 "checks": fr.checks,
                 "full": asdict(fr.full),
                 "dev": asdict(fr.dev),
@@ -584,14 +619,14 @@ def save(out_dir: Path, r: Result) -> Path:
     with (d / "monthly.csv").open("w", encoding="utf-8", newline="") as f:
         w = csv.writer(f)
         head = ["rebalance", "entry", "exit", "universe", *[f"universe_net_{k}" for k in keys], "etf"]
-        for fac in FACTORS:
+        for fac in r.names:
             head += [f"{fac}_q{j + 1}" for j in range(QUANTILES)]
             head += [f"{fac}_top_net_{k}" for k in keys] + [f"{fac}_ic"]
         w.writerow(head)
         for i, per in enumerate(r.periods):
             row: list[Any] = [per.rebalance, per.entry, per.exit, r.universe_sizes[i]]
             row += [f"{r.universe_net[k][i]:.6f}" for k in keys] + [f"{r.etf[i]:.6f}"]
-            for fac in FACTORS:
+            for fac in r.names:
                 run = r.runs[fac]
                 row += [f"{v:.6f}" for v in run.gross[i]]
                 row += [f"{run.top_net[k][i]:.6f}" for k in keys] + [f"{run.ic[i]:.4f}"]
