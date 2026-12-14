@@ -497,7 +497,8 @@ const bookDec = (key: string, scale = 4) =>
   `CAST(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(d.inputs, '$.book.${key}')), 'null') AS DECIMAL(20,${scale}))`;
 const bookFlag = (key: string) => `JSON_UNQUOTE(JSON_EXTRACT(d.inputs, '$.book.${key}'))`;
 
-const costsCache = new TtlCache<TraderCosts>(60_000);
+// 호가 비용 평균은 분 단위로 거의 바뀌지 않는다 — quotes 를 읽는 무거운 조회라 5분 캐시
+const costsCache = new TtlCache<TraderCosts>(5 * 60_000);
 
 /**
  * 비용 실측 — 전략별 매수 신호(그림자 포함)의 실제 호가 비용과 설정 슬리피지 비교. 기간은 신호 성과와 같은 최근 N 거래일(매수 판단 기준).
@@ -523,7 +524,7 @@ async function loadCosts(days: PerformanceDays): Promise<TraderCosts> {
   const rows = await traderQuery<Row>(
     `WITH${period}
   b AS (
-    SELECT d.strategy_id, d.symbol, d.bar_ts,
+    SELECT d.id, d.strategy_id, d.symbol, d.bar_ts,
            ${bookDec("half_spread_bp")} AS hs,
            ${bookDec("sweep_bp")} AS sw,
            ${bookFlag("full")} AS full_flag,
@@ -532,16 +533,22 @@ async function loadCosts(days: PerformanceDays): Promise<TraderCosts> {
       FROM strategy_decisions d
      WHERE d.action = 'BUY' ${periodWhere}
   ),
-  s AS (
-    SELECT b.*,
-           CASE WHEN b.hs IS NULL THEN (
-             SELECT (q.ask - q.bid) / (q.ask + q.bid) * 10000
-               FROM quotes q
-              WHERE q.symbol = b.symbol AND q.ts >= b.bar_ts AND q.ts < b.bar_ts + INTERVAL 60 SECOND
-                AND q.bid IS NOT NULL AND q.ask IS NOT NULL AND q.ask >= q.bid AND q.bid > 0
-              ORDER BY q.ts DESC, q.id DESC LIMIT 1
-           ) END AS q_hs
+  -- 호가 기록 없는 신호의 그 봉 안 quotes. 신호마다 (symbol, ts) 범위만 읽게 하려고:
+  -- · 종목 조건을 등호가 아닌 범위로 쓴다 — 등호면 MySQL 이 symbol 만으로 찾고 ts 는 그 종목 전체 행을 걸러 낸다
+  --   (운영 규모에서 신호당 40ms, 5초 한도 초과). 범위면 신호마다 (symbol, ts) 범위 스캔을 다시 계획한다
+  -- · 힌트로 b 를 먼저 만들고(NO_MERGE) b → q 순서·해시 조인 금지(NO_BNL) — 없으면 해시 조인을 골라 수십 초 걸렸다
+  qb AS (
+    SELECT /*+ NO_MERGE(b) JOIN_ORDER(b, q) NO_BNL(q) */
+           b.id AS did, (q.ask - q.bid) / (q.ask + q.bid) * 10000 AS q_hs,
+           ROW_NUMBER() OVER (PARTITION BY b.id ORDER BY q.ts DESC, q.id DESC) AS rn
       FROM b
+      JOIN quotes q
+        ON q.symbol >= b.symbol AND q.symbol <= b.symbol
+       AND q.ts >= b.bar_ts AND q.ts < b.bar_ts + INTERVAL 60 SECOND
+     WHERE b.hs IS NULL AND q.bid IS NOT NULL AND q.ask IS NOT NULL AND q.ask >= q.bid AND q.bid > 0
+  ),
+  s AS (
+    SELECT b.*, qb.q_hs FROM b LEFT JOIN qb ON qb.did = b.id AND qb.rn = 1
   )
 SELECT strategy_id, COUNT(*) AS n,
        SUM(hs IS NOT NULL) AS n_book,

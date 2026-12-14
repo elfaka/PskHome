@@ -344,6 +344,12 @@ describe("cost reality (비용 실측)", () => {
     // 호가 기록 전 신호는 그 봉 안 마지막 최우선 호가로 반 스프레드만
     expect(q.sql).toContain("(q.ask - q.bid) / (q.ask + q.bid) * 10000");
     expect(q.sql).toContain("q.ts < b.bar_ts + INTERVAL 60 SECOND");
+    // 그 봉의 마지막 호가 (같은 시각이면 나중 id)
+    expect(q.sql).toContain("ORDER BY q.ts DESC, q.id DESC");
+    // 운영 규모에서 5초 한도를 넘지 않는 계획: 종목은 범위 조건 + 조인 순서·해시 조인 금지 힌트 (로컬 117만 행에서 14.6초 → 0.09초)
+    expect(q.sql).toContain("q.symbol >= b.symbol AND q.symbol <= b.symbol");
+    expect(q.sql).not.toContain("q.symbol = b.symbol");
+    expect(q.sql).toContain("/*+ NO_MERGE(b) JOIN_ORDER(b, q) NO_BNL(q) */");
     expect(q.sql).toContain("sw > CAST(? AS DECIMAL(20,4))");
     expect(q.params).toEqual([5, "10"]);
   });

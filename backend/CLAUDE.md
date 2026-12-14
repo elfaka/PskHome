@@ -249,7 +249,9 @@ Google Cloud Console 의 "승인된 리디렉션 URI" 와 묶여 있어서 마�
     기간은 signal_performance 에 있는 최근 N 개 KST 거래일(`DATE(signal_ts + INTERVAL 9 HOUR)`). 한 번의 `WITH … SELECT` 로 계산하고 기간별로 60초 캐시한다 (`TtlCache`)
   - **비용 실측** `costs?days=5|20`(신호 성과와 같은 기간 규칙, 매수 판단의 최근 N 거래일): `{slippageBps, rows}` — 전략별 매수 신호(그림자 포함) 수·`withBook`(엔진 판단 기록 `inputs.book` 있음)·
     `quoteOnly`(기록 전 신호를 그 봉 안 마지막 quotes 최우선 호가로 반 스프레드만)·`halfSpreadBp`·`sweepBp`(신호 수량 × 종가만큼 매도호가를 먹은 평균가 − 중간가)·`worstSweepBp`·
-    `overSlippageRate`(호가 소진 > 설정 슬리피지)·`fullRate`·`level1Rate`·`avgAgeS`. bp 는 중간가 대비, 모두 문자열(SQL DECIMAL). 기간별 60초 캐시
+    `overSlippageRate`(호가 소진 > 설정 슬리피지)·`fullRate`·`level1Rate`·`avgAgeS`. bp 는 중간가 대비, 모두 문자열(SQL DECIMAL). 기간별 5분 캐시.
+    quotes 조회는 종목을 **범위 조건**(`q.symbol >= b.symbol AND q.symbol <= b.symbol`)으로 쓰고 `/*+ NO_MERGE(b) JOIN_ORDER(b, q) NO_BNL(q) */` 힌트를 붙인다 —
+    등호면 MySQL 이 종목만으로 찾고 시각은 그 종목 전체를 걸러 내 운영에서 5초 한도(`max_execution_time`)를 넘었다 (2026-12-14, 로컬 117만 행 14.6초 → 0.09초)
   - 엔진 DB 스키마(`trader/migrations`)나 판단 기록(`inputs` JSON)이 바뀌면 `traderDashboard`·`traderStatus`·`traderCharts` 서비스를 함께 고친다
 
 ## 데이터베이스
