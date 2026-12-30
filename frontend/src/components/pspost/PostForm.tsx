@@ -8,9 +8,14 @@ import ReactMarkdown from "react-markdown";
 import { PsPostRequest, createPost, getPost, updatePost } from "@/api/pspost";
 import Button from "@/components/ui/Button";
 import Container from "@/components/ui/Container";
+import EmptyState from "@/components/ui/EmptyState";
+import Skeleton from "@/components/ui/Skeleton";
 import { Field, Input, Textarea } from "@/components/ui/Field";
 import { cardClass } from "@/components/ui/Card";
 import { errorMessage } from "@/lib/errorMessage";
+
+import { PostLoginLink } from "./PostAuthControls";
+import { usePostAuth } from "./usePostAuth";
 
 const empty: PsPostRequest = {
   title: "",
@@ -45,6 +50,38 @@ const META_FIELDS: {
  * (새 글 라우트에는 `id` 가 없으므로 useParams 가 빈 객체를 준다)
  */
 export default function PostForm() {
+  const { loading, authed, canEdit } = usePostAuth();
+
+  if (canEdit) return <PostEditor />;
+
+  return (
+    <Container size="wide" className="py-10 sm:py-14">
+      {loading ? (
+        <Skeleton className="h-64 w-full rounded-card" />
+      ) : (
+        <EmptyState
+          title={authed ? "글을 쓸 권한이 없는 계정입니다" : "로그인이 필요합니다"}
+          description={
+            authed
+              ? "허용된 계정만 글을 쓰거나 수정할 수 있습니다."
+              : "글을 쓰거나 수정하려면 허용된 Google 계정으로 로그인하세요."
+          }
+          action={
+            authed ? (
+              <Link href="/pspost" className="text-sm text-fg-muted underline">
+                목록으로
+              </Link>
+            ) : (
+              <PostLoginLink />
+            )
+          }
+        />
+      )}
+    </Container>
+  );
+}
+
+function PostEditor() {
   const { id } = useParams<{ id?: string }>();
   const postId = id ? Number(id) : null;
   const isEdit = useMemo(

@@ -40,6 +40,10 @@ const envSchema = z.object({
     .string()
     .default("http://localhost:5173/googleform/forms"),
 
+  // --- 게시글(/pspost) 쓰기 권한 ---
+  // 등록·수정·삭제를 허용할 Google 계정 이메일 (쉼표 구분). 없으면 아무도 쓸 수 없다. 조회는 공개.
+  PSPOST_ADMIN_EMAILS: z.string().optional(),
+
   // --- 토스증권 Open API (모의투자 시세) ---
   // WTS 설정 > Open API 에서 발급. 호출하는 서버 IP 를 허용 IP 로 등록해야 한다.
   TOSS_CLIENT_ID: z.string().optional(),

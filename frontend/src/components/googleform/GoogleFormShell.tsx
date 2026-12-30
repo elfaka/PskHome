@@ -9,18 +9,11 @@ import {
   useState,
 } from "react";
 
-import { api } from "@/api/client";
+import { type Me, getMe, logout as requestLogout } from "@/api/auth";
 import Container from "@/components/ui/Container";
 import SiteShell from "@/components/layout/SiteShell";
 import Skeleton from "@/components/ui/Skeleton";
 import { buttonClass } from "@/components/ui/Button";
-
-/**
- * `/api/auth/me` 응답
- * - authenticated: 세션 로그인 여부
- * - name: 로그인 사용자 표시용(헤더)
- */
-type Me = { authenticated: boolean; name?: string };
 
 type GoogleFormAuth = {
   authed: boolean;
@@ -62,7 +55,8 @@ export default function GoogleFormShell({
   const [loading, setLoading] = useState(true);
   const router = useRouter();
 
-  const authed = !!me?.authenticated;
+  // 게시글용 로그인(formsAccess: false)에는 Drive/Forms 권한이 없으므로 다시 로그인하게 한다
+  const authed = !!me?.authenticated && me.formsAccess !== false;
 
   /**
    * 로그인 상태 조회.
@@ -72,8 +66,7 @@ export default function GoogleFormShell({
   const loadMe = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await api.get<Me>("/api/auth/me");
-      setMe(res.data);
+      setMe(await getMe());
     } catch {
       // 네트워크 오류나 인증 만료는 로그아웃 상태로 간주한다.
       setMe({ authenticated: false });
@@ -92,7 +85,7 @@ export default function GoogleFormShell({
    */
   const logout = useCallback(async () => {
     try {
-      await api.post("/api/auth/logout");
+      await requestLogout();
     } finally {
       await loadMe();
       router.push("/googleform/login");

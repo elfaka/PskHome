@@ -31,6 +31,7 @@ src/
 │   └── passport.ts             # Google OAuth2 전략, scope 정의
 ├── middleware/
 │   ├── requireAuth.ts          # 인증 게이트 (401 JSON)
+│   ├── requirePostEditor.ts    # 게시글 쓰기: PSPOST_ADMIN_EMAILS 계정만 (401 / 403)
 │   └── errorHandler.ts         # 전역 에러 → JSON, 404 핸들러
 ├── lib/
 │   ├── httpError.ts            # 상태코드를 가진 예외
@@ -46,7 +47,7 @@ src/
 └── modules/
     ├── ping/                   # GET /api/ping
     ├── jsonprettier/           # /api/json/**       (공개)
-    ├── pspost/                 # /api/posts/**      (공개)
+    ├── pspost/                 # /api/posts/**      (조회 공개, 쓰기는 requirePostEditor)
     ├── stocksim/               # /api/stocksim/**   (공개) 모의투자 — 아래 '모의투자 모듈' 참고
     ├── trader/                 # /api/trader/**     자동매매 본인 전용 (ID/비밀번호) — 아래 '자동매매 로그인' 참고
     └── survey/                 # /api/auth/**, /api/oauth2/**, /api/forms/**
@@ -84,12 +85,16 @@ api.use(newModuleRouter);   // 라우터 안에서 router.use("/newmodule", requ
 - `GET /api/auth/me` — 로그인 전에도 프론트가 호출한다. **절대 401 을 내면 안 된다.**
 - `POST /api/auth/logout`
 - `/api/json/**`
-- `/api/posts/**`
+- `GET /api/posts/**`
 - `/api/stocksim/**` (포트폴리오는 브라우저 세션 단위)
 - `/api/oauth2/**`, `/api/login/oauth2/**` (OAuth2 플로우)
 
 **인증 필요 (`requireAuth`)**
 - `/api/forms/**`
+
+**게시글 쓰기 권한 필요 (`requirePostEditor`)**
+- `POST·PUT·DELETE /api/posts/**` — `PSPOST_ADMIN_EMAILS` 에 있고 Google 이 이메일을 확인한 계정만.
+  비로그인 401, 그 밖의 계정 403. 아무 Google 계정이나 로그인할 수 있으므로 `requireAuth` 로는 부족하다.
 
 **자동매매 로그인 필요 (`requireTraderAuth`, Google 로그인과 별개)**
 - `/api/trader/**` — 단 `POST /api/trader/auth/login`, `POST /api/trader/auth/logout`,
@@ -106,7 +111,10 @@ Google Cloud Console 의 "승인된 리디렉션 URI" 와 묶여 있어서 마�
 | `GET /api/oauth2/authorization/google` | 로그인 시작 (프론트가 `window.location.href` 로 이동) |
 | `GET /api/login/oauth2/code/google` | Google 콜백 (인가코드 수신) |
 
-로그인 성공 시 `APP_LOGIN_SUCCESS_REDIRECT` 로 **항상** 리다이렉트한다.
+로그인 성공 시 `APP_LOGIN_SUCCESS_REDIRECT` 로 리다이렉트한다.
+
+게시글용 로그인은 `?for=pspost` 로 시작한다. 이름·이메일만 요청하고(Drive/Forms 권한 없음) 같은 출처의 `/pspost` 로 돌아온다.
+돌아갈 주소를 요청에서 직접 받지 않는다 (오픈 리다이렉트 방지).
 
 ## 환경변수
 
@@ -122,6 +130,7 @@ Google Cloud Console 의 "승인된 리디렉션 URI" 와 묶여 있어서 마�
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | (없음) | 없으면 로그인 경로만 503 |
 | `GOOGLE_CALLBACK_URL` | `http://localhost:8080/api/login/oauth2/code/google` | Console 등록값과 일치해야 함 |
 | `APP_LOGIN_SUCCESS_REDIRECT` | `http://localhost:5173/googleform/forms` | |
+| `PSPOST_ADMIN_EMAILS` | (없음) | 게시글 쓰기를 허용할 Google 계정 (쉼표 구분). 없으면 아무도 쓸 수 없다 |
 | `TOSS_CLIENT_ID` / `TOSS_CLIENT_SECRET` | (없음) | 토스증권 Open API. 없으면 `/api/stocksim` 시세 요청만 503 |
 | `TOSS_API_BASE_URL` | `https://openapi.tossinvest.com` | |
 | `DART_API_KEY` | (없음) | OpenDART. 없으면 재무 지표(PER·PBR 등)만 빠지고 나머지는 동작 |
@@ -354,7 +363,8 @@ const { createPost } = await import("./psPost.service.js");
 프론트 `src/api/*.ts` 의 타입과 계약이 묶여 있다. 특히:
 - `GET /api/posts` 는 Spring Data `Page<T>` 형태 (`lib/page.ts` 의 `toPage`)
 - `POST/PUT /api/posts` 는 **raw number** 를 반환한다 (객체로 감싸지 말 것)
-- `GET /api/auth/me` 는 비로그인 시에도 200 + `{ authenticated: false }`
+- `GET /api/auth/me` 는 비로그인 시에도 200 + `{ authenticated: false }`.
+  로그인하면 `canEditPosts`(게시글 쓰기 가능)·`formsAccess`(설문 권한까지 받은 로그인)를 함께 준다
 
 ### 6. Prisma Client 미생성 상태에서 테스트 실행
 

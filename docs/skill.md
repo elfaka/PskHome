@@ -9,7 +9,7 @@
 | 기능 | URL | 설명 |
 |------|-----|------|
 | 홈/포트폴리오 | `/`, `/about`, `/project`, `/career` | 소개·프로젝트·경력 페이지 |
-| PS 문제풀이 | `/pspost` | 알고리즘 문제풀이 작성/조회/수정/삭제 |
+| PS 문제풀이 | `/pspost` | 알고리즘 문제풀이 조회(공개), 작성/수정/삭제(허용한 Google 계정만) |
 | JSON Prettier | `/jsonprettier` | JSON 포맷/압축/키 정렬/ASCII 이스케이프 |
 | Google 설문 분석 | `/googleform` | Google Forms 연동 설문 분석 |
 | 주식 정보 | `/stocksim` | 토스증권 실시세·호가·수급·재무 지표·매매 신호 (주문·계좌 화면은 주석으로 보존) |
@@ -77,6 +77,7 @@ backend/src/
 │   └── passport.ts                  # Google OAuth2 전략, scope
 ├── middleware/
 │   ├── requireAuth.ts               # 인증 게이트 (401 JSON)
+│   ├── requirePostEditor.ts         # 게시글 쓰기 권한 (401 / 403)
 │   └── errorHandler.ts              # 전역 에러 → JSON
 ├── lib/
 │   ├── httpError.ts                 # 상태코드를 가진 예외
@@ -86,7 +87,7 @@ backend/src/
 └── modules/
     ├── ping/ping.router.ts
     ├── jsonprettier/                # router / service / types
-    ├── pspost/                      # router / service / types
+    ├── pspost/                      # router / schema(입력 검증) / service / types
     ├── stocksim/                    # 주식 정보: 시세(toss/)·재무(dart/)·VIX(cboe/)·지표·추천·지수·공포탐욕·수급, 엔진용 과거 봉
     ├── trader/                      # 자동매매 대시보드: 본인 로그인·2단계 인증, 엔진 DB 조회, 화면 조작(engine_state)
     └── survey/                      # auth.router, forms.router,
@@ -148,6 +149,7 @@ frontend/src/
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | (없음) | 없으면 로그인 경로만 503 |
 | `GOOGLE_CALLBACK_URL` | `http://localhost:8080/api/login/oauth2/code/google` | Console 등록값과 일치 필요 |
 | `APP_LOGIN_SUCCESS_REDIRECT` | `http://localhost:5173/googleform/forms` | |
+| `PSPOST_ADMIN_EMAILS` | (없음) | 게시글 쓰기를 허용할 Google 계정 (쉼표 구분). 없으면 아무도 쓸 수 없다 |
 | `TOSS_CLIENT_ID` / `TOSS_CLIENT_SECRET` | (없음) | 토스증권 Open API (모의투자 시세). 호출 IP 를 WTS 허용 IP 에 등록 |
 | `DART_API_KEY` | (없음) | OpenDART (모의투자 재무 지표 PER·EPS·PBR 등) |
 | `TRADER_ADMIN_USERNAME` / `TRADER_ADMIN_PASSWORD_HASH` / `TRADER_TOTP_SECRET` | (없음) | `/trader` 본인 로그인·2단계 인증 |
@@ -165,7 +167,7 @@ frontend/src/
 
 `SSH_HOST_NAME`, `SSH_USER_NAME`, `SSH_PRIVATE_KEY`, `SSH_PORT`,
 `MYSQL_ROOT_PASSWORD`, `SESSION_SECRET`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`,
-`TOSS_CLIENT_ID`, `TOSS_CLIENT_SECRET`, `DART_API_KEY`,
+`PSPOST_ADMIN_EMAILS`, `TOSS_CLIENT_ID`, `TOSS_CLIENT_SECRET`, `DART_API_KEY`,
 `TRADER_ADMIN_USERNAME`, `TRADER_ADMIN_PASSWORD_HASH`, `TRADER_TOTP_SECRET`, `TRADER_WEB_DB_PASSWORD`
 
 ## 테스트 실행
@@ -184,7 +186,8 @@ cd trader && uv run pytest -q
 ## 보안 엔드포인트 정책
 
 - **공개 (인증 불필요):** `/api/ping`, `/api/auth/me`, `/api/auth/logout`,
-  `/api/json/**`, `/api/posts/**`, `/api/stocksim/**`, `/api/oauth2/**`, `/api/login/oauth2/**`
+  `/api/json/**`, `GET /api/posts/**`, `/api/stocksim/**`, `/api/oauth2/**`, `/api/login/oauth2/**`
+- **게시글 쓰기 권한 필요:** `POST·PUT·DELETE /api/posts/**` (`requirePostEditor`, `PSPOST_ADMIN_EMAILS`)
 - **인증 필요:** `/api/forms/**` (Google OAuth2 세션)
 - **자동매매 로그인 필요:** `/api/trader/**` (`requireTraderAuth`, Google 로그인과 별개. `/api/trader/auth/{login,logout,me}` 는 공개)
 - **미인증 응답:** 302 리다이렉트가 아니라 401 JSON

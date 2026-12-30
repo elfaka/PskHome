@@ -185,7 +185,7 @@ docker build -f frontend/dockerfile -t pskhome-fe frontend
 Express 5 + TypeScript(NodeNext ESM) 앱. 모듈:
 
 - **`modules/jsonprettier/`** — `/api/json/**` 에 노출된 stateless JSON 포맷 서비스 (인증 불필요).
-- **`modules/pspost/`** — Prisma 로 MySQL 에 저장되는 게시글 CRUD. 엔드포인트 `/api/posts/**` 는 공개.
+- **`modules/pspost/`** — Prisma 로 MySQL 에 저장되는 게시글 CRUD. `/api/posts/**` 조회는 공개, 쓰기는 `PSPOST_ADMIN_EMAILS` 의 Google 계정만(`middleware/requirePostEditor.ts`). 입력 검증은 `psPost.schema.ts`.
   응답은 Spring Data `Page<T>` 형태를 그대로 유지한다 (`lib/page.ts`).
 - **`modules/stocksim/`** — 주식 모의투자. 시세·호가·수급은 토스증권 Open API(`toss/tossClient.ts`, 조회 전용),
   재무 지표(PER·EPS·PBR 등)는 OpenDART(`dart/dartClient.ts`)에서 받는다. 규칙 기반 매수·매도 추천(`analysis.service.ts`),
@@ -198,7 +198,8 @@ Express 5 + TypeScript(NodeNext ESM) 앱. 모듈:
   로그인 성공 시 `APP_LOGIN_SUCCESS_REDIRECT` 로 리다이렉트.
 - **`app.ts`** — 미들웨어/라우터 조립. **공개/인증 경계가 여기서 결정된다.**
   인증이 필요한 라우터만 `middleware/requireAuth.ts` 를 붙인다.
-  공개: `/api/ping`, `/api/auth/me`, `/api/auth/logout`, `/api/json/**`, `/api/posts/**`, `/api/stocksim/**`, OAuth2 flow.
+  공개: `/api/ping`, `/api/auth/me`, `/api/auth/logout`, `/api/json/**`, `GET /api/posts/**`, `/api/stocksim/**`, OAuth2 flow.
+  게시글 쓰기 권한 필요(`requirePostEditor`): `POST·PUT·DELETE /api/posts/**`.
   인증 필요: `/api/forms/**`.
   자동매매 로그인 필요(`requireTraderAuth`): `/api/trader/**` (단 `/api/trader/auth/{login,logout,me}` 는 공개).
 

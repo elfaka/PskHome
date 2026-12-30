@@ -132,7 +132,7 @@ src/
 │   ├── ui/       # 디자인 프리미티브 (Button, Card, Field, Badge ...)
 │   ├── theme/    # 라이트/다크 테마 (ThemeScript, themeStore, ThemeToggle)
 │   ├── layout/   # SiteShell, SiteHeader, SiteFooter, ProjectFlyout, nav.ts
-│   ├── pspost/PostForm.tsx
+│   ├── pspost/      (PostForm, usePostAuth, PostAuthControls)
 │   ├── googleform/  (GoogleFormShell, FormsList, Login, analyze/*)
 │   ├── stocksim/    (StockSimulator 레이아웃, CandleChart/ChartPanel, OrderbookPanel, OrderPanel, AnalysisPanel ...)
 │   └── wedding/     (WeddingInvitation, introMachine, scene/* 첫 화면, sections/*, ui/*)
@@ -293,10 +293,17 @@ export async function fetchData(id: number) {
 **에러 메시지**는 `@/lib/errorMessage` 의 `errorMessage(e, fallback)` 로 뽑는다.
 백엔드 실패 응답 형태(`{ error: { code, message } }`)를 알고 있으므로 화면마다 파싱하지 않는다.
 
+## 인증 (pspost 영역)
+
+- `usePostAuth` 가 `/api/auth/me` 의 `canEditPosts` 로 쓰기 버튼·폼을 보여줄지 정한다. 실제 권한 확인은 백엔드가 한다.
+- 로그인은 `/api/oauth2/authorization/google?for=pspost` 로 시작한다 (`<Link>` 금지 — 백엔드 엔드포인트).
+- 저장된 링크는 `safeHttpUrl` 을 거쳐 `href` 에 넣는다.
+
 ## 인증 (googleform 영역)
 
 - `GoogleFormShell` 이 `/api/auth/me` 를 **한 번만** 호출해 컨텍스트로 내려준다.
   각 페이지에서 중복 확인하지 않는다.
+- 게시글용 로그인(`formsAccess: false`)은 설문 권한이 없으므로 미인증으로 본다.
 - 인증이 필요한 페이지는 `RequireGoogleFormAuth` 로 감싼다.
   미인증이면 `/googleform/login` 으로 `router.replace` 한다.
 - 로그인 시작은 `window.location.href = "/api/oauth2/authorization/google"` 이다.
@@ -387,3 +394,13 @@ cd frontend && npm run build
 `react-hooks/set-state-in-effect` 경고가 6곳 있다.
 "마운트 시 fetch → setState" 패턴을 쓰는 기존 화면들이며,
 데이터 로딩 구조를 손볼 때 정리한다. (`eslint.config.mjs` 에서 warn 으로 낮춰 둠)
+
+<!-- BEGIN:nextjs-agent-rules -->
+
+# This is NOT the Next.js you know
+
+This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` (resolved from this file's directory; in monorepos the `next` package may not be visible from the repo root) before writing any code. Heed deprecation notices.
+
+This block is written and re-added by `next dev` — verify at `node_modules/next/dist/server/lib/generate-agent-files.js`. Removing it from a diff only re-creates the uncommitted change; committing it with your work keeps the tree clean.
+
+<!-- END:nextjs-agent-rules -->

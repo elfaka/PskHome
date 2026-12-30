@@ -18,6 +18,14 @@ export const GOOGLE_SCOPES = [
   "https://www.googleapis.com/auth/forms.responses.readonly",
 ];
 
+/** 게시글 쓰기용 로그인 — 본인 확인에 필요한 것만 요청한다 (Drive/Forms 권한 없음). */
+export const IDENTITY_SCOPES = ["openid", "profile", "email"];
+
+/** 타입 정의는 boolean 이지만 문자열로 오는 경우도 받아 준다 */
+function isVerified(value: unknown): boolean {
+  return value === true || value === "true";
+}
+
 /**
  * 전략 등록.
  *
@@ -61,6 +69,7 @@ export function configurePassport(): boolean {
           // 헤더 표시용 이름. displayName 이 없으면 이메일, 그것도 없으면 계정 식별자.
           name: profile.displayName || email || profile.id,
           email,
+          emailVerified: isVerified(profile.emails?.[0]?.verified),
           accessToken,
           refreshToken,
         });

@@ -9,6 +9,8 @@ import type { PortfolioState } from "../modules/stocksim/stockSim.types.js";
 declare module "express-session" {
   interface SessionData {
     stocksim?: PortfolioState;
+    /** Google 로그인을 시작한 화면. 콜백에서 돌아갈 곳을 정한다 (없으면 설문) */
+    loginFor?: "pspost";
     /** 자동매매(/trader) 로그인. Google 로그인(passport)과 별개다. 시각은 epoch ms */
     trader?: {
       username: string;

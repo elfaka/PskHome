@@ -4,6 +4,8 @@ import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 
 import { PsPost, listPosts } from "@/api/pspost";
+import { PostLoginLink, PostLogoutButton } from "@/components/pspost/PostAuthControls";
+import { usePostAuth } from "@/components/pspost/usePostAuth";
 import Alert from "@/components/ui/Alert";
 import Badge from "@/components/ui/Badge";
 import Button, { buttonClass } from "@/components/ui/Button";
@@ -41,6 +43,8 @@ function SearchIcon() {
 }
 
 export default function PostsListPage() {
+  const auth = usePostAuth();
+
   const [items, setItems] = useState<PsPost[]>([]);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState<string>("");
@@ -104,15 +108,28 @@ export default function PostsListPage() {
               새로고침
             </Button>
 
-            <Link
-              href="/pspost/new"
-              className={buttonClass({ variant: "primary" })}
-            >
-              새 글 작성
-            </Link>
+            {!auth.loading && !auth.authed && <PostLoginLink />}
+            {auth.authed && (
+              <PostLogoutButton name={auth.name} onLogout={auth.logout} />
+            )}
+
+            {auth.canEdit && (
+              <Link
+                href="/pspost/new"
+                className={buttonClass({ variant: "primary" })}
+              >
+                새 글 작성
+              </Link>
+            )}
           </>
         }
       />
+
+      {auth.authed && !auth.canEdit && (
+        <p className="mt-4 text-sm text-fg-muted">
+          이 계정은 글을 쓸 권한이 없습니다. 읽기만 할 수 있어요.
+        </p>
+      )}
 
       {/* 검색 — 서버 요청 없이 현재 페이지 안에서만 걸러낸다 */}
       <div className="mt-8 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
@@ -193,14 +210,16 @@ export default function PostsListPage() {
         {!loading && !err && items.length === 0 && (
           <EmptyState
             title="아직 글이 없어요"
-            description="첫 기록을 남겨볼까요?"
+            description={auth.canEdit ? "첫 기록을 남겨볼까요?" : undefined}
             action={
-              <Link
-                href="/pspost/new"
-                className={buttonClass({ variant: "primary" })}
-              >
-                새 글 작성
-              </Link>
+              auth.canEdit ? (
+                <Link
+                  href="/pspost/new"
+                  className={buttonClass({ variant: "primary" })}
+                >
+                  새 글 작성
+                </Link>
+              ) : undefined
             }
           />
         )}

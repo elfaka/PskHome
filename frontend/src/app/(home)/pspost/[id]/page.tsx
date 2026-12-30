@@ -6,6 +6,7 @@ import { useEffect, useState } from "react";
 import ReactMarkdown from "react-markdown";
 
 import { PsPost, deletePost, getPost } from "@/api/pspost";
+import { usePostAuth } from "@/components/pspost/usePostAuth";
 import Alert from "@/components/ui/Alert";
 import Badge from "@/components/ui/Badge";
 import Button, { buttonClass } from "@/components/ui/Button";
@@ -13,6 +14,7 @@ import { cardClass } from "@/components/ui/Card";
 import Container from "@/components/ui/Container";
 import Skeleton from "@/components/ui/Skeleton";
 import { errorMessage } from "@/lib/errorMessage";
+import { safeHttpUrl } from "@/lib/safeHttpUrl";
 
 function fmtDateTime(s?: string) {
   if (!s) return "";
@@ -25,6 +27,7 @@ export default function PostDetailPage() {
   const { id } = useParams<{ id: string }>();
   const postId = Number(id);
   const router = useRouter();
+  const { canEdit } = usePostAuth();
 
   const [data, setData] = useState<PsPost | null>(null);
   const [loading, setLoading] = useState(true);
@@ -58,6 +61,8 @@ export default function PostDetailPage() {
     load();
   }, [postId]);
 
+  const link = safeHttpUrl(data?.link);
+
   return (
     <Container className="py-10 sm:py-14">
       <div className="flex items-center justify-between gap-3">
@@ -68,18 +73,20 @@ export default function PostDetailPage() {
           ← 목록으로
         </Link>
 
-        <div className="flex gap-2">
-          <Link
-            href={`/pspost/${postId}/edit`}
-            className={buttonClass({ size: "sm" })}
-          >
-            수정
-          </Link>
+        {canEdit && (
+          <div className="flex gap-2">
+            <Link
+              href={`/pspost/${postId}/edit`}
+              className={buttonClass({ size: "sm" })}
+            >
+              수정
+            </Link>
 
-          <Button variant="danger" size="sm" onClick={onDelete}>
-            삭제
-          </Button>
-        </div>
+            <Button variant="danger" size="sm" onClick={onDelete}>
+              삭제
+            </Button>
+          </div>
+        )}
       </div>
 
       {loading && (
@@ -116,9 +123,9 @@ export default function PostDetailPage() {
               </time>
             </div>
 
-            {data.link ? (
+            {link ? (
               <a
-                href={data.link}
+                href={link}
                 target="_blank"
                 rel="noreferrer"
                 className="mt-4 inline-flex items-center gap-1.5 text-sm font-medium text-accent-soft-fg underline-offset-4 hover:underline"

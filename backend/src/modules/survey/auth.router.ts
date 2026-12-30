@@ -1,8 +1,9 @@
 import { Router } from "express";
 
 import { env } from "../../config/env.js";
-import { GOOGLE_SCOPES, passport } from "../../config/passport.js";
+import { GOOGLE_SCOPES, IDENTITY_SCOPES, passport } from "../../config/passport.js";
 import { HttpError } from "../../lib/httpError.js";
+import { isPostEditor } from "../../middleware/requirePostEditor.js";
 
 /**
  * 인증/로그인 — 기존 `survey/controller/AuthController.java` + `config/SecurityConfig` 의
@@ -27,6 +28,8 @@ export function createAuthRouter(googleLoginEnabled: boolean): Router {
   }
 
   // 로그인 시작 — 프론트 Login 페이지가 window.location.href 로 이동시키는 경로
+  // ?for=pspost 면 게시글용: 신원 확인 권한만 요청하고 /pspost 로 돌아온다.
+  // (돌아갈 주소를 직접 받지 않는다 — 오픈 리다이렉트 방지)
   router.get("/oauth2/authorization/google", (req, res, next) => {
     const disabled = ensureGoogleEnabled();
     if (disabled) {
@@ -34,7 +37,13 @@ export function createAuthRouter(googleLoginEnabled: boolean): Router {
       return;
     }
 
-    passport.authenticate("google", { scope: GOOGLE_SCOPES })(req, res, next);
+    const forPosts = req.query.for === "pspost";
+    if (forPosts) req.session.loginFor = "pspost";
+    else delete req.session.loginFor;
+
+    passport.authenticate("google", {
+      scope: forPosts ? IDENTITY_SCOPES : GOOGLE_SCOPES,
+    })(req, res, next);
   });
 
   // 콜백 — Google 이 인가코드를 들고 돌아오는 경로
@@ -58,14 +67,21 @@ export function createAuthRouter(googleLoginEnabled: boolean): Router {
           return;
         }
 
-        req.logIn(user, (loginErr) => {
+        // logIn 이 세션을 새로 발급하므로 그 전에 읽는다
+        const forPosts = req.session.loginFor === "pspost";
+
+        req.logIn({ ...user, formsAccess: !forPosts }, (loginErr) => {
           if (loginErr) {
             next(loginErr);
             return;
           }
 
-          // 기존 `defaultSuccessUrl(url, true)` 와 동일하게 **항상** 이 URL 로 보낸다.
-          res.redirect(env.APP_LOGIN_SUCCESS_REDIRECT);
+          // 요청이 준 주소가 아니라 정해진 두 곳으로만 보낸다.
+          res.redirect(
+            forPosts
+              ? new URL("/pspost", env.APP_LOGIN_SUCCESS_REDIRECT).toString()
+              : env.APP_LOGIN_SUCCESS_REDIRECT
+          );
         });
       }
     )(req, res, next);
@@ -81,7 +97,12 @@ export function createAuthRouter(googleLoginEnabled: boolean): Router {
       return;
     }
 
-    res.json({ authenticated: true, name: req.user.name });
+    res.json({
+      authenticated: true,
+      name: req.user.name,
+      canEditPosts: isPostEditor(req.user),
+      formsAccess: req.user.formsAccess !== false,
+    });
   });
 
   /** 로그아웃 — 세션 무효화 + 세션 쿠키 삭제 */

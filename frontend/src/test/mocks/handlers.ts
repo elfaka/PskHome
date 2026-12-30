@@ -332,6 +332,9 @@ export const mockTraderStats = {
 };
 
 export const handlers = [
+  // Google 로그인 — 기본은 비로그인
+  http.get("/api/auth/me", () => HttpResponse.json({ authenticated: false })),
+
   // 자동매매(/trader) — 기본은 비로그인. 로그인 흐름은 테스트에서 server.use 로 바꾼다
   http.get("/api/trader/auth/me", () => HttpResponse.json({ authenticated: false, totpRequired: false })),
   http.post("/api/trader/auth/logout", () => HttpResponse.json({ ok: true })),

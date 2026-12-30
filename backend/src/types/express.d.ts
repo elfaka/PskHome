@@ -13,6 +13,10 @@ declare global {
       /** 헤더 표시용 이름 */
       name: string;
       email?: string;
+      /** Google 이 이메일 소유를 확인했는지. 이메일로 권한을 줄 때 반드시 함께 본다 */
+      emailVerified?: boolean;
+      /** Drive/Forms 권한까지 요청한 로그인인지 (게시글용 로그인은 false) */
+      formsAccess?: boolean;
       /** Google API 호출에 사용할 access token */
       accessToken: string;
       refreshToken?: string;
