@@ -118,6 +118,7 @@ jobs:
             # docker compose 는 프로젝트 디렉터리의 .env 를 알아서 읽어 ${VAR} 를 치환한다.
             {
               echo "MYSQL_ROOT_PASSWORD='${{ secrets.MYSQL_ROOT_PASSWORD }}'"
+              echo "SESSION_SECRET='${{ secrets.SESSION_SECRET }}'"
               echo "GOOGLE_CLIENT_ID='${{ secrets.GOOGLE_CLIENT_ID }}'"
               echo "GOOGLE_CLIENT_SECRET='${{ secrets.GOOGLE_CLIENT_SECRET }}'"
               echo "PSPOST_ADMIN_EMAILS='${{ secrets.PSPOST_ADMIN_EMAILS }}'"
